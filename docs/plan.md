@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-22T12:00:00Z
-updated_at: 2026-12-22T12:00:00Z
+updated_at: 2026-12-22T16:30:00Z
 tags:
     - plan
     - harnesses
@@ -104,18 +104,23 @@ harnesses/react-vite/
 | `scope` | `"root" \| "package" \| "both"` | Which parts exist |
 | `params` | `{ name: ParamSpec }` | Section 1.3 |
 | `requires`, `after`, `conflicts`, `overrides` | lists of ids (with ranges in `requires`) | Section 1.4 |
-| `files` | `FileEntry[]` | Every file of `files/`, with its mode; a file not listed is an error at validate |
-| `intent` | `{ instructions, rules, skills, agents, commands, hooks, permissions }` | What the adapters receive; hooks are neutral events (section 5) |
+| `files` | `{ root?: FileEntry[], package?: FileEntry[] }` | Every file of `files/<part>/`, with its mode, per part like `checks` and `dependencies`; a file not listed is an error at validate |
+| `intent` | per part: `{ instructions, rules, skills, agents, commands, hooks, permissions }` | What the adapters receive for each part, as harness paths (`intent/rules/tests.md`); hooks are neutral events `{ event, script, blocking, globs?, when? }` (section 5) |
 | `checks` | `{ lint?, typecheck?, test?, build?, format? }` per part | The deterministic gates the harness sets up, as commands; Claudio offers them as the project's verification commands |
 | `dependencies` | per part, per manager | `{ "npm": { "dev": { "@biomejs/biome": "2.3.4" } }, "cargo": {...}, "go": {...} }`: exact versions, no ranges in v1 |
 | `scripts` | `ScriptEntry[]` | Custom scripts with `when: apply \| update \| remove`, each an executable item |
 | `create` | `CreateEntry` | Starter only: the `create-*` command with a pinned version (section 4.5) |
 | `release` | optional | Which release tool the harness configures (`release-please`, `changesets`, `cargo-release`, `goreleaser`) and the keys it owns |
 
-`FileEntry` is `{ path, mode, template?: boolean, when?: Predicate, executable?: boolean }`. `path`
-is the destination relative to the part's root; `template: true` runs the renderer over it (default
-false: bytes copied as they are). `executable` is computed by the engine (section 6.2) and may only
-be declared to make it stricter.
+`FileEntry` is `{ path, mode, template?: boolean, when?: Predicate, executable?: true, section?,
+keys?, stub? }`. `path` is the destination relative to the part's root; `template: true` runs the
+renderer over it (default false: bytes copied as they are). `executable` is computed by the engine
+(section 6.2) and may only be declared to make it stricter, so the schema accepts only `true`.
+`section` (required for mode `section`, refused otherwise) is the name after `#` in the markers;
+`keys` (required for mode `keys`) lists the owned JSON Pointers, whose values the harness's copy of
+the file holds; `stub` (mode `extends` only) names a file of the part's tree seeded at `path` as the
+team's stub. The JSON Schemas are `schema/harness.schema.json`, `schema/permissions.schema.json` and
+`schema/index.schema.json`.
 
 ### 1.2 Ownership modes
 
@@ -148,8 +153,10 @@ else (versions would make every update touch the marker lines):
 
 ### 1.3 Variables, and no conditionals inside files
 
-- **Parameters** are typed with a small JSON Schema subset: `string` (with `pattern`, `maxLength`),
-  `enum`, `boolean`, `integer`; each with `default` and an English `description`. Answers are
+- **Parameters** are typed with a small JSON Schema subset: `string` (with `pattern`, `maxLength`,
+  and `enum` for a closed list), `boolean`, `integer` (with `minimum`, `maximum`); each with
+  `default` and an English `description`. Names are `[a-zA-Z][a-zA-Z0-9]*` and may not be a
+  built-in's. Answers are
   recorded in the lock and reused by `update`.
 - **Built-ins** the engine fills: `project.name`, `package.name`, `package.path`, `package.rootRel`
   (the path from the package back to the root), `pm` (`pnpm`, `npm`, `yarn`, `bun`), `pm.run`
@@ -714,6 +721,113 @@ merges go one at a time.
 | E7 | Libraries | `src/library/**`, tests | sonnet | Fetch by git with the person's credentials, cache, index read and `library index`, 7-day wait from `publishedAt`, revocation, namespaces unique |
 | E8 | Release and docs | `README.md`, `docs/**`, `.github/workflows/**`, `package.json` | sonnet | Trusted Publishing with provenance; README with the format, the modes, the CLI, the security model; `npx @yeyo11/harnessed --help` works from the published package |
 | E9 | Update pull requests (owner, 2026-12-22) | `src/update-pr/**`, `action/**` (a reusable GitHub Action), `templates/gitlab-ci/**`, their tests | opus | `harnessed update --pr` renders the update on a branch and opens or refreshes one pull or merge request per harness through the code host's API (GitHub, GitLab), with the diff, the changelog and the permission changes in its body; a conflict opens it as a draft saying which hunks; executable changes are never applied by the bot: the PR says they wait for a person's consent in Claudio or `harnessed update` locally; the 7-day wait applies; a scheduled workflow file a harness may install (with consent, like any CI change) runs it with the repository's own token |
+
+#### What E1 settled (2026-12-22)
+
+- **Stack.** Node >= 22, pnpm, ESM, TypeScript strict (TypeScript 7.1, `noUncheckedIndexedAccess`,
+  `exactOptionalPropertyTypes`, no `any`), Biome for lint and format, **Vitest** for tests
+  (co-located `src/**/*.test.ts`; test helpers under `test-support/` directories, left out of the
+  build), and **`tsc`** for the build (`tsconfig.build.json` to `dist/`). `pnpm lint`,
+  `pnpm typecheck`, `pnpm test`, `pnpm build`. The CLI entry is `src/cli/index.ts` (help only; E4
+  owns the commands); the library entry is `src/index.ts`.
+- **Runtime dependencies**, each audited and kept to one job:
+  - `ajv` (8.x, JSON Schema 2020-12): validates `harness.json`, `permissions.json` and `index.json`
+    against the schemas in `schema/`, which ship in the package. Writing a validator for the subset
+    the schemas use would be more code to audit than the dependency.
+  - `yaml` (2.x, no dependencies of its own): parses CI workflows to check their `permissions`,
+    secrets and `uses:` pins (section 6.1), and YAML values for hidden text written as escapes.
+    Spike S1 may choose it for format-preserving YAML edits as well.
+- **`permissions.json`** gains two categories the example did not show: `allow` (the commands the
+  intent's `permissions.allow` lists) and `files` (`{ path, why }` for any other written file that
+  runs: git hooks, a Makefile, a justfile, `build.rs`, a `#!` line or the executable bit, and
+  scripts inside skills, by harness path). `why` is required on `hooks` and `files`.
+- **Validate's rules where the plan left the detail open**, all with tests:
+  - The instruction budget counts every line (blank ones too) of the instruction sections plus the
+    bodies of rules (front matter excluded), because the `agents-md` adapter writes rules into
+    `AGENTS.md` too.
+  - `package.*` built-ins are refused in the root part, which serves every package at once.
+  - A placeholder in a file without `template: true` is a warning; malformed `{{h:` is an error.
+  - A workflow must set `permissions` (at the top or on every job); `read-all`/`write-all`,
+    `secrets: inherit` and reading the whole `secrets` context are refused; `GITHUB_TOKEN` needs no
+    declaration (its power is `permissions`). Actions and reusable workflows are pinned by a full
+    commit SHA, container images by digest, and declared exactly as used.
+  - `create` and scripts: an argv whose program is a shell is refused; a package runner (`npx`,
+    `bunx`, `npm create|init|exec`, `pnpm create|dlx`, `yarn create|dlx`, `bun create|x`) must
+    name an exact version; any other program with `network: true` is refused, since its pinning
+    cannot be checked.
+  - Hidden text: tag characters are refused even inside emoji flag sequences (only U+200D between
+    emoji is excepted); JSON and YAML files are also scanned after parsing, so escapes do not hide
+    characters; file names are scanned. A file is text when it is UTF-8 without NUL bytes; only
+    `owned` or `seed` files with a binary extension may be binary.
+  - Symbolic links, paths with `..`, `.git` or `.harnessed/` (the engine's), and files outside the
+    format are refused. The settings keys of section 5 and `.mcp.json` are refused when a harness's
+    `files/` writes them (E6 refuses them in the adapters).
+  - Instruction files fail on an external `@` import (absolute, `~/`, `../`, or a URL; code spans
+    and blocks excluded), a fetch-and-run command, or an install command for a package the manifest
+    does not declare (pip, gem, brew and system managers always, since they cannot be declared).
+  - The harness's copy of a `keys` file must be plain JSON or YAML. TOML values are not parsed
+    until S1 picks a parser, so a `Cargo.toml` `keys` entry is checked by crate name only.
+- **API for the next tasks:** `validateHarness(source)`, `validateHarnessDir(dir)`,
+  `validateIndex(data)`, `findHiddenText(text)` (for rendered output and answers at plan and apply),
+  `scanPlaceholders`/`BUILT_INS` (for the renderer), `commentSyntaxFor`/`sectionMarkers` (for
+  sections), `executableFileKind`, `FORBIDDEN_SETTINGS_POINTERS` and `LIFECYCLE_SCRIPTS` (for
+  consent and the adapters), and the types of `src/format/types.ts`.
+
+#### What E2 settled (2026-12-22)
+
+No new runtime dependency: `yaml` (already there) reads `pnpm-workspace.yaml`, and the rest is code
+in the package.
+
+- **Reading a repository.** Detection and workspaces read through `RepoReader` (`readText`, `list`,
+  `kindOf`), with `fsReader(dir)` and `memoryReader(files)`. The disk reader never follows a symbolic
+  link, at any depth of a path, and reads only UTF-8 text under 2 MiB, so a link cannot make a
+  workspace member or a manifest come from outside the repository. Paths are forward-slash, `.` is
+  the root.
+- **Globs** (`*`, `**`, `?`, `[set]`, `{a,b}`) are a small matcher in `src/workspace/glob.ts`, because
+  `fs.glob` and `path.matchesGlob` are still experimental in Node 22. A wildcard does not match
+  names starting with `.` and does not enter `node_modules`.
+- **TOML.** `Cargo.toml` is read by a small scanner (`src/workspace/toml.ts`): `[workspace]`
+  `members`/`exclude`, `[package] name`, and dependency names in `[dependencies]`,
+  `[dev-dependencies]`, `[build-dependencies]`, `[workspace.dependencies]` and `target.*` tables. It
+  is not a TOML parser; S1's choice can replace it without changing the callers.
+- **Workspaces.** A definition exists only when it declares member patterns: a
+  `pnpm-workspace.yaml` that holds settings only (this repository's own) is not a workspace, one
+  directory is not a monorepo. pnpm reads only its own file; `package.json` `workspaces` is read for
+  npm, yarn and bun (named by the package manager, `npm` when unknown) and ignored under pnpm. A
+  member is a directory that matches a pattern and holds the ecosystem's manifest (`package.json`,
+  `Cargo.toml`, `go.mod`); `!` entries exclude; Cargo's `exclude` is a path prefix; `go.work` `use .`
+  is the root, not a member. The root is always a target: part `root`, plus `package` when the
+  repository has no workspace (then it is both). A directory two ecosystems list is one target.
+  Cargo's implicit path-dependency members are not followed.
+- **Package manager:** `packageManager`, then lockfiles in the order pnpm, npm, yarn, bun
+  (`bun.lockb` too), then a `pnpm-workspace.yaml`; otherwise unknown, and `{{h:pm}}`, `{{h:pm.run}}`
+  and `{{h:pm.exec}}` are errors, never a guess. Commands: `pnpm` / `pnpm exec`, `npm run` /
+  `npm exec --`, `yarn` / `yarn exec`, `bun run` / `bunx`.
+- **Renderer** (`RENDERER_VERSION = 1`). `renderPart(source, manifest, env)` renders one part at one
+  target: files (with the executable bit, the hash, the stub of an `extends` entry at its own path)
+  and the intent with its placeholders filled and its hooks' `when` decided. It is pure and
+  collects every issue; a render with any issue must not be written. Single pass: an answer that
+  contains `{{h:` is not expanded again. File paths are not templated. Rendered output, template or
+  not, goes through the hidden-text check, so a parameter cannot bring invisible text in.
+- **Answers** (`resolveParams`): checked against the spec with the same rules validate uses for
+  defaults; an answer for an undeclared name (a built-in's too) is an error; a string answer may not
+  contain control characters (a line break would let an answer add lines to a workflow or an
+  instruction file) nor hidden text. The result says which parameters took their default.
+- **`when`.** A parameter or a `detected` name that does not exist is an error, not false. The
+  `detected` vocabulary the plan left open is `DETECTED_FACTS` (`biome`, `eslint`, `prettier`,
+  `typescript`, `vitest`, `jest`, `react`, `vite`, `nextjs`, `tanstack-start`, `nestjs`, `tailwind`,
+  `husky`, `lefthook`, `pre-commit`, `github-actions`, `agents-md`, `claude-md`, `claude-settings`,
+  `release-please`, `changesets`, `nx`, `turbo`, `rustfmt`, `clippy`, `golangci-lint`); a fact holds
+  at the target or at the repository root.
+- **Detection.** `detect` facts are evaluated per target, in the target's directory (`workspace`
+  facts are about the repository); every fact is evaluated so the evidence shows the ones that
+  failed too; a dependency fact without `ecosystem` is npm; a harness with no `detect` is never
+  recommended. A recommendation carries the parts that apply at the target, its evidence and the
+  `existing` files it would write into or beside, for "kept yours" in the plan.
+- **For the next tasks.** E3 gets `RenderedFile` (`mode`, `bytes`, `hash`, `destination`, `stub`);
+  E4 builds the environment (`createEnv`, with `projectName` and `pm` from the workspace) and
+  composes `detectWorkspace`, `detectedFacts` and `renderPart`; E6 gets `RenderedIntent`. Validate
+  does not yet check `detected` names against `DETECTED_FACTS`.
 
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.

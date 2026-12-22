@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yeyo11/harnessed/schema/harness.schema.json",
+  "title": "harness.json",
+  "description": "The manifest of a harness (docs/plan.md, section 1.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "version", "summary", "stacks", "engines", "scope"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "const": 1 },
+    "id": { "$ref": "#/$defs/harnessId" },
+    "version": { "$ref": "#/$defs/semver" },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "description": { "type": "string", "maxLength": 4000 },
+    "stacks": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harnessed"],
+      "properties": {
+        "harnessed": { "$ref": "#/$defs/range" },
+        "claude-code": { "$ref": "#/$defs/range" }
+      }
+    },
+    "detect": { "type": "array", "items": { "$ref": "#/$defs/detector" } },
+    "scope": { "enum": ["root", "package", "both"] },
+    "params": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9]*$", "maxLength": 64 },
+      "additionalProperties": { "$ref": "#/$defs/param" }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "range"],
+        "properties": {
+          "id": { "$ref": "#/$defs/harnessId" },
+          "range": { "$ref": "#/$defs/range" }
+        }
+      }
+    },
+    "after": { "$ref": "#/$defs/harnessIds" },
+    "conflicts": { "$ref": "#/$defs/harnessIds" },
+    "overrides": { "$ref": "#/$defs/harnessIds" },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": { "type": "array", "items": { "$ref": "#/$defs/fileEntry" } },
+        "package": { "type": "array", "items": { "$ref": "#/$defs/fileEntry" } }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": { "$ref": "#/$defs/intent" },
+        "package": { "$ref": "#/$defs/intent" }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": { "$ref": "#/$defs/checks" },
+        "package": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": { "$ref": "#/$defs/dependencies" },
+        "package": { "$ref": "#/$defs/dependencies" }
+      }
+    },
+    "scripts": { "type": "array", "items": { "$ref": "#/$defs/script" } },
+    "create": { "$ref": "#/$defs/create" },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool"],
+      "properties": {
+        "tool": { "enum": ["release-please", "changesets", "cargo-release", "goreleaser"] },
+        "keys": { "type": "array", "items": { "$ref": "#/$defs/pointer" } }
+      }
+    }
+  },
+  "$defs": {
+    "harnessId": {
+      "type": "string",
+      "maxLength": 129,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "harnessIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/harnessId" }
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "range": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[0-9A-Za-z.*^~<>=|+\\- ]+$"
+    },
+    "relPath": {
+      "description": "A forward-slash path relative to the part's root, inside it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f][^\\\\\\u0000-\\u001f\\u007f]*$"
+    },
+    "harnessPath": {
+      "description": "A path inside the harness directory.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^intent/[^\\\\\\u0000-\\u001f\\u007f]+$"
+    },
+    "pointer": {
+      "description": "A JSON Pointer (RFC 6901).",
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^(/([^~/]|~[01])*)*$"
+    },
+    "glob": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "predicate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["param", "equals"],
+          "properties": {
+            "param": { "type": "string" },
+            "equals": { "type": ["string", "boolean", "integer"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["detected"],
+          "properties": { "detected": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pm"],
+          "properties": { "pm": { "enum": ["pnpm", "npm", "yarn", "bun"] } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["all"],
+          "properties": {
+            "all": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/predicate" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["any"],
+          "properties": {
+            "any": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/predicate" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["not"],
+          "properties": { "not": { "$ref": "#/$defs/predicate" } }
+        }
+      ]
+    },
+    "detector": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": { "file": { "$ref": "#/$defs/glob" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dependency"],
+          "properties": {
+            "dependency": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "ecosystem": { "enum": ["npm", "cargo", "go"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workspace"],
+          "properties": { "workspace": { "enum": ["pnpm", "npm", "yarn", "bun", "cargo", "go"] } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["not"],
+          "properties": { "not": { "$ref": "#/$defs/detector" } }
+        }
+      ]
+    },
+    "param": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "description", "default"],
+          "properties": {
+            "type": { "const": "string" },
+            "description": { "type": "string", "minLength": 1 },
+            "default": { "type": "string" },
+            "enum": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string" }
+            },
+            "pattern": { "type": "string", "minLength": 1 },
+            "maxLength": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "description", "default"],
+          "properties": {
+            "type": { "const": "boolean" },
+            "description": { "type": "string", "minLength": 1 },
+            "default": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "description", "default"],
+          "properties": {
+            "type": { "const": "integer" },
+            "description": { "type": "string", "minLength": 1 },
+            "default": { "type": "integer" },
+            "minimum": { "type": "integer" },
+            "maximum": { "type": "integer" }
+          }
+        }
+      ]
+    },
+    "fileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "mode"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relPath" },
+        "mode": { "enum": ["owned", "section", "extends", "seed", "keys"] },
+        "template": { "type": "boolean" },
+        "when": { "$ref": "#/$defs/predicate" },
+        "executable": {
+          "description": "Computed by the engine; may only be declared to make a file stricter.",
+          "const": true
+        },
+        "section": {
+          "description": "Mode section: the section's name, the part after # in its markers.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "keys": {
+          "description": "Mode keys: the JSON Pointers the harness owns in the file.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/pointer" }
+        },
+        "stub": {
+          "description": "Mode extends: a file of the part's tree seeded at path as the team's stub.",
+          "$ref": "#/$defs/relPath"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "section" } } },
+          "then": { "required": ["section"] },
+          "else": { "not": { "required": ["section"] } }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "keys" } } },
+          "then": { "required": ["keys"] },
+          "else": { "not": { "required": ["keys"] } }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "extends" } } },
+          "then": true,
+          "else": { "not": { "required": ["stub"] } }
+        }
+      ]
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instructions": { "$ref": "#/$defs/harnessPaths" },
+        "rules": { "$ref": "#/$defs/harnessPaths" },
+        "skills": { "$ref": "#/$defs/harnessPaths" },
+        "agents": { "$ref": "#/$defs/harnessPaths" },
+        "commands": { "$ref": "#/$defs/harnessPaths" },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["event", "script", "blocking"],
+            "properties": {
+              "event": { "$ref": "#/$defs/hookEvent" },
+              "script": { "$ref": "#/$defs/harnessPath" },
+              "blocking": { "type": "boolean" },
+              "globs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/glob" } },
+              "when": { "$ref": "#/$defs/predicate" }
+            }
+          }
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "deny": { "$ref": "#/$defs/commandPatterns" },
+            "allow": { "$ref": "#/$defs/commandPatterns" }
+          }
+        }
+      }
+    },
+    "harnessPaths": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/harnessPath" }
+    },
+    "hookEvent": { "enum": ["after-edit", "before-stop", "session-start", "before-shell"] },
+    "commandPatterns": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lint": { "$ref": "#/$defs/checkCommand" },
+        "typecheck": { "$ref": "#/$defs/checkCommand" },
+        "test": { "$ref": "#/$defs/checkCommand" },
+        "build": { "$ref": "#/$defs/checkCommand" },
+        "format": { "$ref": "#/$defs/checkCommand" }
+      }
+    },
+    "checkCommand": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "npm": { "$ref": "#/$defs/dependencyGroups" },
+        "cargo": { "$ref": "#/$defs/dependencyGroups" },
+        "go": { "$ref": "#/$defs/dependencyGroups" }
+      }
+    },
+    "dependencyGroups": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prod": { "$ref": "#/$defs/dependencyMap" },
+        "dev": { "$ref": "#/$defs/dependencyMap" }
+      }
+    },
+    "dependencyMap": {
+      "description": "Name to exact version: no ranges in v1.",
+      "type": "object",
+      "propertyNames": { "minLength": 1, "maxLength": 256, "pattern": "^@?[^\\s@]+$" },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+      }
+    },
+    "argv": {
+      "description": "An argv: no shell is involved.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+    },
+    "script": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "command", "when"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+        "command": { "$ref": "#/$defs/argv" },
+        "when": { "enum": ["apply", "update", "remove"] },
+        "part": { "enum": ["root", "package"] },
+        "why": { "type": "string", "minLength": 1 }
+      }
+    },
+    "create": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "network", "expects"],
+      "properties": {
+        "command": { "$ref": "#/$defs/argv" },
+        "network": { "type": "boolean" },
+        "expects": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/relPath" } },
+        "why": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
