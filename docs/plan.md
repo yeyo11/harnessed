@@ -1151,6 +1151,68 @@ No new dependency. What changes the design above:
   the commit, other executable content is listed in `OperationResult.unreviewed`, the commit message
   and the CLI's output. Not checked with `--here`.
 
+#### What E7 settled (2026-12-22)
+
+No new dependency: git does the fetching, and E1's `validateIndex` checks the index. `src/library/`
+holds it; the operations' own `gitLibrary(dir)` stays for `--library <dir>`.
+
+- **Fetch.** A library is any address the person's own git can fetch, so their SSH agent and
+  credential helpers answer, and the engine never asks for, stores or accepts a credential (an
+  address with a password is refused; `GIT_TERMINAL_PROMPT=0`, and `ssh -o BatchMode=yes` unless the
+  person set `GIT_SSH_COMMAND`). Accepted: `https://`, `ssh://`, `file://`, `user@host:path`, an
+  absolute path. Refused: `http://` and `git://` (nothing authenticates the library), `ext::` and
+  any remote helper, an address starting with `-`, whitespace, relative paths. The fetch brings the
+  default branch (`refs/harnessed/head`) and the tags into a **bare repository in the cache**,
+  `<cache>/libraries/<sha256 of the normalised address>.git`, with `transfer.fsckObjects`; nothing is
+  checked out, so nothing of the library runs. Git's object store is the content-addressed cache:
+  a commit once fetched needs no network, so re-rendering a pinned base after the library is gone
+  works (tested). Departure from section 2: rendered bases are not cached separately; re-rendering
+  from the cached objects is cheap and cannot disagree with the pin.
+- **The index is read from the library's default branch** and validated (`validateIndex`); a library
+  without a committed `index.json` is refused with the command that makes it. A version is read at
+  the **indexed commit**, validated, and its tree must equal the index's `tree` and its manifest
+  the indexed `version`, so an index cannot hand over content it does not name. `harnessed library
+  index [dir] [--namespace n --name n] [--maintainer who]` builds it locally from git objects: every
+  directory of `harnesses/`, each `<name>@<version>` tag a version (and `HEAD` when its version is
+  untagged), `publishedAt` the tagged commit's time in UTC, `maintainers` from `CODEOWNERS` (last
+  matching rule; a harness it does not cover needs `--maintainer`), `adapters` the engine's current
+  ones, revocations carried over from the file it replaces. Deterministic, so a regenerated index
+  differs only by what changed. It leaves `evalReport` out: its format belongs to the library's CI
+  (Q3).
+- **The wait** counts from `publishedAt`: `waitDays` per library (default 7, 0 to 365; Q2). A version
+  is `offered`, `waiting` or `revoked` (`VersionInfo`). `versions(id)`, and so `update` and `status
+  --fetch` and a `requires` range, see only the offered ones; `resolve(id)` takes the latest offered
+  one and, when none is, says which version is offered from which day; `apply id@1.2.0` of a waiting
+  version works with a warning (section 6.5's `--to`). **`update` never goes back on its own:** when
+  the latest offered version is older than the applied one (the person took a waiting version
+  earlier), it stops and says so (a guard added in `src/ops/plan.ts`).
+- **Revocation** is by version or by commit. A revoked version is refused by name, never offered, and
+  `HarnessProvider` gained an optional `revocation(id, version, commit)`: `status` shows an applied
+  revoked one as `REVOKED: <reason> (<advisory>)` with the advice to remove or update, and
+  `status --check` fails on it (with the executable drift).
+- **Namespaces.** A configured library carries the namespace its index declared when it was added.
+  Two libraries with one namespace, or one address twice, are refused when the list is read, written
+  or turned into a provider; a library whose index later says another namespace is refused; and
+  **`public` belongs to `https://github.com/yeyo11/harnessed-library` alone** (an index claiming it
+  from another address is refused). A harness id goes to the library of its namespace, so no
+  `--library` is needed.
+- **Offline.** `mode: 'online'` fetches each library once, the first time its index is needed;
+  `'cached'` never touches the network and says when nothing was fetched. The CLI is online except
+  with `--offline`, and `status` reads the cache unless `--fetch` or `--check` is given (a CI check
+  must see today's revocations).
+- **The lock names no place to fetch from** (SEC's note): `source.library` is only matched against
+  the person's configured addresses (`librariesProvider.load`), so a repository cannot make the
+  engine fetch from a place it chose. The old fallback to a local directory the lock named is gone;
+  `--library <dir>` is passed again on `update` and `remove`. Claudio passes its own list
+  (`harness-libraries.json`) to `librariesProvider(settings, options)`; the CLI's list is
+  `libraries.json` in `$HARNESSED_CONFIG_DIR`, `$XDG_CONFIG_HOME/harnessed` or `~/.config/harnessed`
+  (cache: `$HARNESSED_CACHE_DIR`, `$XDG_CACHE_HOME/harnessed` or `~/.cache/harnessed`), with
+  `harnessed library add | list | remove`. Nothing is configured by default, so a first run never
+  contacts the public library unasked.
+- **Not done here:** the 7-day wait does not apply to `--library <dir>` (no index); signed indexes
+  stay out of v1 (section 12); `status` does not yet show waiting versions ("new, waiting N days",
+  Claudio's `LibraryProvider.versionInfos` has what it needs).
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 

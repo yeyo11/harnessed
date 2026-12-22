@@ -72,6 +72,7 @@ import {
 import { checkConflicts, compositionOrder, requiresClosure } from './compose.js';
 import { diskReader, Overlay } from './files.js';
 import { claimItems, commandHash, type ExecutableItem } from './items.js';
+import { compareVersions, parseVersion } from './semver.js';
 import { type Adapter, type HarnessProvider, type LoadedHarness, OperationError } from './types.js';
 
 export interface ApplyRequest {
@@ -747,8 +748,28 @@ async function pendingSteps(
     }
     const ids = [...new Set(apps.map((a) => a.harness))];
     const next = new Map<string, LoadedHarness>();
-    for (const id of ids)
-      next.set(id, await provider.resolve(id, id === request.harness ? request.to : undefined));
+    for (const id of ids) {
+      const explicit = id === request.harness ? request.to : undefined;
+      const loaded = await provider.resolve(id, explicit);
+      // The libraries' wait offers only versions old enough, which can be older than one the person
+      // named earlier; going back is only ever done on purpose.
+      const applied = apps.find((a) => a.harness === id)?.version;
+      const [mine, theirs] = [
+        applied === undefined ? undefined : parseVersion(applied),
+        parseVersion(loaded.manifest.version),
+      ];
+      if (
+        explicit === undefined &&
+        mine !== undefined &&
+        theirs !== undefined &&
+        compareVersions(theirs, mine) < 0
+      ) {
+        throw new OperationError(
+          `${id} ${applied} is applied, and the latest version on offer is ${loaded.manifest.version}. Nothing to update; name ${id}@${loaded.manifest.version} with --to if you mean to go back.`,
+        );
+      }
+      next.set(id, loaded);
+    }
     const versions = new Map(repo.lock.applications.map((a) => [a.harness, a.version]));
     for (const loaded of next.values()) versions.set(loaded.manifest.id, loaded.manifest.version);
     for (const loaded of next.values()) {

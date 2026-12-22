@@ -48,6 +48,8 @@ export interface ApplicationStatus {
   executableDrift: ClaimStatus[];
   latest?: string;
   updateAvailable: boolean;
+  /** The library's index revokes this version (docs/plan.md, section 6.5). */
+  revoked?: { reason: string; advisory?: string };
   warnings: string[];
 }
 
@@ -55,6 +57,8 @@ export interface StatusReport {
   applications: ApplicationStatus[];
   /** True when any application has executable drift: `status --check` fails on it. */
   executableDrift: boolean;
+  /** True when any applied version is revoked: `status --check` fails on it too. */
+  revoked: boolean;
 }
 
 export interface StatusOptions extends Partial<Pick<PlanOptions, 'adapters' | 'pm'>> {
@@ -186,6 +190,20 @@ async function applicationStatus(
     updateAvailable: false,
     warnings,
   };
+  if (options.provider?.revocation !== undefined) {
+    try {
+      const found = await options.provider.revocation(app.harness, app.version, app.source.commit);
+      if (found !== undefined) {
+        status.revoked = {
+          reason: found.reason,
+          ...(found.advisory === undefined ? {} : { advisory: found.advisory }),
+        };
+      }
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      status.warnings.push(`could not check whether this version is revoked: ${why}`);
+    }
+  }
   if (options.fetch === true && options.provider !== undefined) {
     const latest = latestVersion(await options.provider.versions(app.harness));
     const mine = parseVersion(app.version);
@@ -199,7 +217,7 @@ async function applicationStatus(
 
 export async function status(options: StatusOptions): Promise<StatusReport> {
   const lockState = await diskReader(options.dir)(LOCK_FILE);
-  if (lockState === undefined) return { applications: [], executableDrift: false };
+  if (lockState === undefined) return { applications: [], executableDrift: false, revoked: false };
   let applications: LockApplication[];
   try {
     applications = parseLock(decodeText(lockState.content) ?? '').applications;
@@ -209,5 +227,9 @@ export async function status(options: StatusOptions): Promise<StatusReport> {
   }
   const out: ApplicationStatus[] = [];
   for (const app of applications) out.push(await applicationStatus(app, options));
-  return { applications: out, executableDrift: out.some((a) => a.executableDrift.length > 0) };
+  return {
+    applications: out,
+    executableDrift: out.some((a) => a.executableDrift.length > 0),
+    revoked: out.some((a) => a.revoked !== undefined),
+  };
 }
