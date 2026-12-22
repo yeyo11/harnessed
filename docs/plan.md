@@ -1054,6 +1054,63 @@ commands.
   changing the team's pins); `go mod tidy` with `GOTOOLCHAIN=local`, so a `toolchain` line cannot
   make go download and run another toolchain.
 
+#### What E6 settled (2026-12-22)
+
+No new dependency: `yaml` writes agent front matter, `jsonc-parser` reads settings files.
+
+- **Shape.** `src/adapters/`: an adapter is `{ id, version, render(intent, ctx) }` with `intent` the
+  renderer's `RenderedIntent` and `ctx = { harness, part, target }` (the harness id names markers and
+  directories; `rootRel` is not needed, hooks use `$CLAUDE_PROJECT_DIR`). It returns E3's claims
+  directly, `writes: [{ claim, from }]` (`from`: the intent items behind it), plus `warnings` and
+  `issues`; a result with any issue must not be written. `renderAdapters(intent, ctx, adapters)`
+  runs the versions a lock names (`CURRENT_ADAPTERS` = both at `1.0.0`; `adapterFor(id, version)`),
+  `agents-md` first, refuses an unknown adapter or version, `claude-code` without `agents-md` (whose
+  file it imports), and two intent items landing on one path.
+- **Sections.** One per part and file: `<harness>#instructions` for the package part and
+  `<harness>#root-instructions` for the root part, so a repository without a workspace (both parts
+  at `.`) holds both. `AGENTS.md` gets the instructions, then each rule as `## When working on
+  \`<glob>\`` and its body (a rule without `paths` is plain text). `CLAUDE.md` gets `@AGENTS.md`
+  when the part has instructions or rules; the format has no Claude-only vocabulary, so nothing else.
+- **Paths, a change from section 5's table.** Rules go to
+  `<target>/.claude/rules/harnessed/<harness id>/<part>/<name>.md` and hook scripts to
+  `<target>/.claude/hooks/harnessed/<harness id>/<part>/<script>` (rules are found recursively): the
+  full id keeps two namespaces apart and the part keeps the two parts at one root apart. Skills,
+  agents and commands go to `<target>/.claude/skills/<name>/`, `agents/<name>.md`,
+  `commands/<name>.md`, since their names are what the person types.
+- **Hooks.** One entry per hook in the root `.claude/settings.json` at `/hooks/<Event>` (an array,
+  `keys` by value). The command is POSIX `sh`: it needs `$CLAUDE_PROJECT_DIR`, runs the script from
+  the target's directory, and makes `blocking` exact (any failure exits 2 when blocking, 1
+  otherwise). An `after-edit` command is guarded: it reads `tool_input.file_path` from the JSON
+  input, runs only for a file inside the target that matches `globs` (translated to `grep -E`), and
+  passes the target-relative path as `$1`; the JSON still reaches the script on stdin. A path the
+  guard cannot read (an escape in it) is skipped. Globs on another event are refused; a blocking
+  `session-start` is a warning (Claude Code cannot block it); a package's non-edit hook is a warning
+  (it runs in every session of the repository, from the package).
+- **Permissions** are lifted to the root settings like hooks, for the same reason, with a warning.
+  A rule is Claude Code's form (`Read(./.env)`) or a bare command (`Bash(<command>)`). `allow` takes
+  only `Bash(<one command>)`, with no `*` and no shell syntax (`; & | < > $` backquote, backslash).
+- **Front matter** is checked against the neutral vocabulary and anything else is refused: rules
+  `paths`; skills the portable fields (`name` = the directory, `description` required, every
+  `allowed-tools` entry checked like `allow`, no wildcard); agents `name` (= the file),
+  `description` (required), `tools`, `tier` (`deep`/`standard`/`fast` → `opus`/`sonnet`/`haiku`);
+  commands `description`, `argument-hint`. A `.claude-plugin` directory inside a skill is refused
+  (it would load as a plugin with its own hooks).
+- **Forbidden writes, wider than section 5.** `forbiddenWriteIssues(claims)` refuses, over any
+  claims: `.mcp.json`; any `.claude-plugin` path; in `.claude/settings*.json`, section 5's keys plus
+  `/statusLine`, `/awsAuthRefresh`, `/awsCredentialExport`, `/otelHeadersHelper` (each runs a
+  command, as `apiKeyHelper` does) and `/permissions/additionalDirectories` (widens reach), found
+  through a `keys` value, a parent pointer or a whole file (a settings file it cannot read is
+  refused); and `hooks`, `mcpServers`, `permissionMode` in the front matter of `.claude/agents`,
+  `skills` or `commands` markdown. `renderAdapters` runs it on its own output.
+- **For the next tasks.** E4 runs `forbiddenWriteIssues` over every claim of an application,
+  `files/` included; treats array-valued `keys` claims on one pointer (`/hooks/<Event>`,
+  `/permissions/deny|allow`) from several applications as shared by entry, not as a claim conflict
+  (the root and package parts, every package, every harness write there); shows the warnings in the
+  plan; and computes the 200-line budget per instruction file. Spike S2 checks that nested
+  `.claude/agents` and `.claude/commands` load on demand, that nested rules' `paths` are
+  package-relative, and that several sections importing `@AGENTS.md` load it once. Validate does not
+  yet check the front matter rules nor the wider settings list; SEC should review both.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 

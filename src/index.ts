@@ -1,4 +1,5 @@
 export * from './consent/index.js';
+export * from './adapters/index.js';
 export {
   DETECTED_FACT_NAMES,
   DETECTED_FACTS,
