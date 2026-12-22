@@ -1,0 +1,3 @@
+# Settings only: this repository is one package, not a workspace.
+saveExact: true
+engineStrict: true
