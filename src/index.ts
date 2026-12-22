@@ -1,4 +1,21 @@
 export {
+  DETECTED_FACT_NAMES,
+  DETECTED_FACTS,
+  type DependencyHit,
+  type DetectableHarness,
+  type DetectResult,
+  detectedFacts,
+  detectStacks,
+  type Evidence,
+  type ExistingPath,
+  evaluateDetectors,
+  type FactDefinition,
+  findDependency,
+  findFiles,
+  type Recommendation,
+  type TargetDetection,
+} from './detect/index.js';
+export {
   EXECUTABLE_SETTINGS_POINTERS,
   type ExecutableFileKind,
   executableFileKind,
@@ -34,6 +51,29 @@ export {
 } from './format/schemas.js';
 export type * from './format/types.js';
 export {
+  createEnv,
+  type EnvInput,
+  evaluatePredicate,
+  fillTemplate,
+  hiddenTextIssues,
+  type ParamValue,
+  PM_COMMANDS,
+  PredicateError,
+  RENDERER_VERSION,
+  type RenderEnv,
+  type RenderedBlob,
+  type RenderedFile,
+  type RenderedIntent,
+  type RenderedPart,
+  type RenderIssue,
+  type RenderIssueCode,
+  type RenderTarget,
+  type ResolvedParams,
+  renderPart,
+  resolveParams,
+  sha256Of,
+} from './render/index.js';
+export {
   describeHiddenChar,
   findHiddenText,
   type HiddenChar,
@@ -49,3 +89,21 @@ export {
 } from './validate/index.js';
 export { INSTRUCTION_BUDGET } from './validate/instructions.js';
 export { formatIssue, type Issue, type IssueCode } from './validate/issues.js';
+export {
+  cleanPath,
+  type DependencyRef,
+  type DirEntry,
+  detectWorkspace,
+  type EntryKind,
+  expandGlob,
+  fsReader,
+  matchGlob,
+  memoryReader,
+  pathToRoot,
+  type RepoReader,
+  type Workspace,
+  type WorkspaceDefinition,
+  type WorkspaceKind,
+  type WorkspaceMember,
+  type WorkspaceTarget,
+} from './workspace/index.js';

@@ -778,6 +778,62 @@ merges go one at a time.
   sections), `executableFileKind`, `FORBIDDEN_SETTINGS_POINTERS` and `LIFECYCLE_SCRIPTS` (for
   consent and the adapters), and the types of `src/format/types.ts`.
 
+#### What E2 settled (2026-12-22)
+
+No new runtime dependency: `yaml` (already there) reads `pnpm-workspace.yaml`, and the rest is code
+in the package.
+
+- **Reading a repository.** Detection and workspaces read through `RepoReader` (`readText`, `list`,
+  `kindOf`), with `fsReader(dir)` and `memoryReader(files)`. The disk reader never follows a symbolic
+  link, at any depth of a path, and reads only UTF-8 text under 2 MiB, so a link cannot make a
+  workspace member or a manifest come from outside the repository. Paths are forward-slash, `.` is
+  the root.
+- **Globs** (`*`, `**`, `?`, `[set]`, `{a,b}`) are a small matcher in `src/workspace/glob.ts`, because
+  `fs.glob` and `path.matchesGlob` are still experimental in Node 22. A wildcard does not match
+  names starting with `.` and does not enter `node_modules`.
+- **TOML.** `Cargo.toml` is read by a small scanner (`src/workspace/toml.ts`): `[workspace]`
+  `members`/`exclude`, `[package] name`, and dependency names in `[dependencies]`,
+  `[dev-dependencies]`, `[build-dependencies]`, `[workspace.dependencies]` and `target.*` tables. It
+  is not a TOML parser; S1's choice can replace it without changing the callers.
+- **Workspaces.** A definition exists only when it declares member patterns: a
+  `pnpm-workspace.yaml` that holds settings only (this repository's own) is not a workspace, one
+  directory is not a monorepo. pnpm reads only its own file; `package.json` `workspaces` is read for
+  npm, yarn and bun (named by the package manager, `npm` when unknown) and ignored under pnpm. A
+  member is a directory that matches a pattern and holds the ecosystem's manifest (`package.json`,
+  `Cargo.toml`, `go.mod`); `!` entries exclude; Cargo's `exclude` is a path prefix; `go.work` `use .`
+  is the root, not a member. The root is always a target: part `root`, plus `package` when the
+  repository has no workspace (then it is both). A directory two ecosystems list is one target.
+  Cargo's implicit path-dependency members are not followed.
+- **Package manager:** `packageManager`, then lockfiles in the order pnpm, npm, yarn, bun
+  (`bun.lockb` too), then a `pnpm-workspace.yaml`; otherwise unknown, and `{{h:pm}}`, `{{h:pm.run}}`
+  and `{{h:pm.exec}}` are errors, never a guess. Commands: `pnpm` / `pnpm exec`, `npm run` /
+  `npm exec --`, `yarn` / `yarn exec`, `bun run` / `bunx`.
+- **Renderer** (`RENDERER_VERSION = 1`). `renderPart(source, manifest, env)` renders one part at one
+  target: files (with the executable bit, the hash, the stub of an `extends` entry at its own path)
+  and the intent with its placeholders filled and its hooks' `when` decided. It is pure and
+  collects every issue; a render with any issue must not be written. Single pass: an answer that
+  contains `{{h:` is not expanded again. File paths are not templated. Rendered output, template or
+  not, goes through the hidden-text check, so a parameter cannot bring invisible text in.
+- **Answers** (`resolveParams`): checked against the spec with the same rules validate uses for
+  defaults; an answer for an undeclared name (a built-in's too) is an error; a string answer may not
+  contain control characters (a line break would let an answer add lines to a workflow or an
+  instruction file) nor hidden text. The result says which parameters took their default.
+- **`when`.** A parameter or a `detected` name that does not exist is an error, not false. The
+  `detected` vocabulary the plan left open is `DETECTED_FACTS` (`biome`, `eslint`, `prettier`,
+  `typescript`, `vitest`, `jest`, `react`, `vite`, `nextjs`, `tanstack-start`, `nestjs`, `tailwind`,
+  `husky`, `lefthook`, `pre-commit`, `github-actions`, `agents-md`, `claude-md`, `claude-settings`,
+  `release-please`, `changesets`, `nx`, `turbo`, `rustfmt`, `clippy`, `golangci-lint`); a fact holds
+  at the target or at the repository root.
+- **Detection.** `detect` facts are evaluated per target, in the target's directory (`workspace`
+  facts are about the repository); every fact is evaluated so the evidence shows the ones that
+  failed too; a dependency fact without `ecosystem` is npm; a harness with no `detect` is never
+  recommended. A recommendation carries the parts that apply at the target, its evidence and the
+  `existing` files it would write into or beside, for "kept yours" in the plan.
+- **For the next tasks.** E3 gets `RenderedFile` (`mode`, `bytes`, `hash`, `destination`, `stub`);
+  E4 builds the environment (`createEnv`, with `projectName` and `pm` from the workspace) and
+  composes `detectWorkspace`, `detectedFacts` and `renderPart`; E6 gets `RenderedIntent`. Validate
+  does not yet check `detected` names against `DETECTED_FACTS`.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 
