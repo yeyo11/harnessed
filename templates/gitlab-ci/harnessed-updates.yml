@@ -1,0 +1,68 @@
+# Opens or refreshes one merge request per applied harness that has a newer version past its
+# library's wait. Executable changes are never applied: their merge request is a draft that waits
+# for a person's consent in Claudio or in "harnessed update".
+#
+# Use it from .gitlab-ci.yml:
+#
+#   include:
+#     - local: templates/gitlab-ci/harnessed-updates.yml   # or a copy of this file
+#
+# then add a pipeline schedule (Build, Pipeline schedules) on the default branch with the variable
+# HARNESSED_UPDATES=true. It needs one CI/CD variable, masked and protected:
+#
+#   HARNESSED_GITLAB_TOKEN  a project access token with the api and write_repository scopes and
+#                           the Developer role. GitLab's job token cannot open merge requests.
+#
+# Set HARNESSED_VERSION to an exact release, and pin the image by digest
+# (node:22-bookworm@sha256:...) once you have checked the one you use.
+
+variables:
+  HARNESSED_VERSION: "RELEASE_VERSION"
+  # One per line: "<address>" or "<address> <wait days>".
+  HARNESSED_LIBRARIES: "https://github.com/yeyo11/harnessed-library"
+
+harnessed-updates:
+  image: node:22-bookworm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARNESSED_UPDATES == "true"'
+  variables:
+    GIT_DEPTH: "1"
+    GIT_STRATEGY: clone
+    HARNESSED_CONFIG_DIR: "/tmp/harnessed-ci/config"
+    HARNESSED_CACHE_DIR: "/tmp/harnessed-ci/cache"
+    GIT_AUTHOR_NAME: "harnessed"
+    GIT_AUTHOR_EMAIL: "harnessed@noreply.invalid"
+    GIT_COMMITTER_NAME: "harnessed"
+    GIT_COMMITTER_EMAIL: "harnessed@noreply.invalid"
+    npm_config_ignore_scripts: "true"
+  script:
+    - |
+      set -euo pipefail
+      if [[ ! "${HARNESSED_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        echo "HARNESSED_VERSION must be an exact version, such as 1.0.0." >&2
+        exit 2
+      fi
+      if [[ -z "${HARNESSED_GITLAB_TOKEN:-}" ]]; then
+        echo "Set the CI/CD variable HARNESSED_GITLAB_TOKEN (see the top of this file)." >&2
+        exit 2
+      fi
+      # Branches are pushed with git; the token reaches the push address only, and the API
+      # through HARNESSED_TOKEN.
+      git remote set-url --push origin "${CI_SERVER_PROTOCOL}://oauth2:${HARNESSED_GITLAB_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
+      export HARNESSED_TOKEN="${HARNESSED_GITLAB_TOKEN}"
+      harnessed() {
+        npm exec --yes --package="@yeyo11/harnessed@${HARNESSED_VERSION}" -- harnessed "$@"
+      }
+      while read -r address wait_days rest; do
+        if [[ -z "${address:-}" || "${address}" == \#* ]]; then continue; fi
+        if [[ -n "${rest:-}" ]]; then
+          echo "A line of HARNESSED_LIBRARIES is \"<address>\" or \"<address> <wait days>\"." >&2
+          exit 2
+        fi
+        if [[ -n "${wait_days:-}" ]]; then
+          harnessed library add --wait-days "${wait_days}" -- "${address}"
+        else
+          harnessed library add -- "${address}"
+        fi
+      done <<< "${HARNESSED_LIBRARIES}"
+      harnessed update --pr --base "${CI_COMMIT_BRANCH}"

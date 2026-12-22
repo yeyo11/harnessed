@@ -17,6 +17,8 @@ import {
   status,
 } from '../ops/index.js';
 import type { ExecutableItem } from '../ops/items.js';
+import { updatePrCommand } from '../update-pr/command.js';
+import type { Fetch } from '../update-pr/host.js';
 import { validateHarnessDir } from '../validate/index.js';
 import { formatIssue } from '../validate/issues.js';
 import { libraryCommand } from './library.js';
@@ -30,6 +32,7 @@ Set up a repository for high-quality AI-assisted work from versioned, per-stack 
 Commands:
   apply <namespace>/<harness>[@version]   Apply a harness to the repository or one of its packages
   update [<harness>]                      Update applied harnesses with a three-way merge
+  update --pr [<harness>]                 Open or refresh one pull request per harness with an update
   remove <harness>                        Remove an applied harness
   status                                  Show applied harnesses, drift and available updates
   new <harness>[@version] <dir>           Create a project from a starter harness
@@ -65,6 +68,15 @@ Options:
   --name <name>          library index: the library's name
   --maintainer <who>     library index: maintainer of a harness CODEOWNERS does not cover (repeatable)
   --pm <manager>         The package manager, when the repository does not say (pnpm, npm, yarn, bun)
+  --pr                   update: open or refresh a pull (or merge) request per harness on the code
+                         host, for versions past their library's wait. Executable changes are never
+                         applied: their pull request is a draft that waits for a person's consent.
+                         The token is read from HARNESSED_TOKEN (or GITHUB_TOKEN, GITLAB_TOKEN)
+  --host <github|gitlab> update --pr: the code host (default: from the CI or the remote's address)
+  --repo <owner/name>    update --pr: the repository or GitLab project (default: from the CI or remote)
+  --api-url <url>        update --pr: the host's API, for GitHub Enterprise or a GitLab of your own
+  --base <branch>        update --pr: the branch to merge into (default: the CI's or the current one)
+  --remote <name>        update --pr: the remote to push branches to (default: origin)
   -h, --help             Show this help
   -v, --version          Show the version
 `;
@@ -87,6 +99,10 @@ export interface Io {
   ask?: (question: string) => Promise<boolean>;
   /** Where the library list and the library cache live; the user's own directories by default. */
   paths?: Paths;
+  /** The environment `update --pr` reads its host and token from; the process's by default. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** How `update --pr` talks to the code host; the global `fetch` by default. */
+  fetch?: Fetch;
 }
 
 function terminalIo(): Io {
@@ -342,8 +358,15 @@ export async function main(argv: readonly string[], io: Io = terminalIo()): Prom
       return 0;
     }
     switch (command) {
-      case 'apply':
       case 'update':
+        if (parsed.pr) {
+          return await updatePrCommand(parsed, io, io.paths ?? defaultPaths(), {
+            env: io.env ?? process.env,
+            fetch: io.fetch ?? fetch,
+          });
+        }
+        return await operation(command, parsed, io);
+      case 'apply':
       case 'remove':
         return await operation(command, parsed, io);
       case 'new':
