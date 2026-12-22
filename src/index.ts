@@ -137,6 +137,7 @@ export {
   resolveParams,
   sha256Of,
 } from './render/index.js';
+export * from './update-pr/index.js';
 export {
   describeHiddenChar,
   findHiddenText,

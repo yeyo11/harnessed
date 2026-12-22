@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-22T12:00:00Z
-updated_at: 2026-12-22T16:30:00Z
+updated_at: 2026-12-22T18:00:00Z
 tags:
     - plan
     - harnesses
@@ -1212,6 +1212,71 @@ holds it; the operations' own `gitLibrary(dir)` stays for `--library <dir>`.
 - **Not done here:** the 7-day wait does not apply to `--library <dir>` (no index); signed indexes
   stay out of v1 (section 12); `status` does not yet show waiting versions ("new, waiting N days",
   Claudio's `LibraryProvider.versionInfos` has what it needs).
+
+#### What E9 settled (2026-12-22)
+
+No new dependency: Node's own `fetch` talks to the code hosts, and git pushes. `src/update-pr/`
+holds the bot, `action/` the GitHub Action and the workflow a harness installs, and
+`templates/gitlab-ci/` the GitLab job.
+
+- **One pull request per harness**, on the branch `harnessed/update/<namespace>/<name>`, into the
+  base branch, whose tip on the remote must be `HEAD` (so a pull request never carries unpushed
+  commits). The version is the latest the provider **offers**: with the configured libraries,
+  only past the wait and never revoked. `update --pr` refuses `--library <dir>` (no index, so no
+  wait), `--offline`, `--to`, `--accept`, `--resolve`, `--param`, `--here`, `--adopt` and `--yes`.
+- **Two kinds of pull request.** An update whose plan holds **no executable item and no script** is
+  written by `runOperation` with an **empty consent** (its gate refuses anything executable a second
+  time) and pushed: a ready pull request that is the update, lock included. **Every other update is
+  a notice**: executable items or scripts (`consent`), a conflict (`conflict`), a stopped base check
+  (`stopped`). A notice is a draft whose branch holds one **empty commit** on `HEAD`; its body shows
+  the would-be diff, each executable item with its id, hash and content, the conflicted hunks with
+  their lines, and the command that finishes it (`harnessed update <id> --to <v>`, or Claudio).
+  Departure from the task's wording ("renders the update on a branch"): a branch that carried part
+  of an update would break the lock's rule that a base re-renders from its pin (D5), and one that
+  carried the executable part would run it: pushed workflows run on `push`, and hooks run for
+  anyone who checks the branch out. So the bot pushes no hook, workflow, script or dependency
+  change, ever. (GitHub refuses workflow changes pushed with the repository's token anyway.) A
+  notice closes itself once the lock holds the version, on the next run.
+- **Refresh, Renovate's way.** The body starts with a marker (`harness`, `to`, `kind`, and the
+  plan's hash) and ends with the commit the bot pushed. A run rebuilds the branch only when the
+  body would change (the plan hash changes with any byte the update writes, so a change on the
+  base to a file the update touches rebuilds it; a change elsewhere does not), pushes with
+  `--force-with-lease` on the tip it saw, and edits the title, body and draft state. A branch
+  someone else pushed to is left alone; a pull request a person closed is not opened again for
+  that version; a pull request no update needs (the applied version caught up, the new one was
+  revoked, the harness was removed) is closed with a comment and its branch deleted.
+- **Hosts.** GitHub's REST API (GraphQL only to switch draft and ready; a plan without drafts gets
+  a plain pull request whose body still says it waits) and GitLab's v4 API (`Draft:` in the title).
+  Pull requests from forks are never read or touched. Host, repository and API address come from
+  `--host`, `--repo`, `--api-url`, then GitHub Actions' and GitLab CI's variables, then a
+  github.com or gitlab.com remote. **The token is read from the environment only**
+  (`HARNESSED_TOKEN`, else `GITHUB_TOKEN` or `GITLAB_TOKEN`) and is used for the API alone;
+  branches are pushed with git's own credentials (`--remote`, default `origin`).
+- **What the body may hold.** Text from a harness, a library or the repository appears only in
+  code spans and fences longer than any backtick run in it, with invisible characters written out
+  (`<U+202E>`) and a space before a line starting with `/` (GitLab quick actions), so it cannot
+  mention people, link issues, hide text or run a command. The diff gives way first to fit the
+  host's limit (60 000 characters on GitHub, 200 000 on GitLab). The changelog is the library's
+  commits to the harness directory between the two pins (`git log` in the cached library);
+  permission changes are `permissions.json` diffed entry by entry.
+- **CI.** `action/action.yml` is a composite action: setup-node, then `action/run.sh`, which adds
+  the libraries the workflow names (`<address> [wait days]` per line) to a config in the runner's
+  temporary directory and runs `harnessed update --pr` through `npm exec
+  --package=@yeyo11/harnessed@<exact version>`, with install scripts off. Inputs reach the script as variables only. `action/workflow/harnessed-updates.yml`
+  is the weekly workflow a harness ships at `.github/workflows/` (an executable item like any
+  workflow), with `contents: write` and `pull-requests: write`. Its `RELEASE_COMMIT_SHA` and
+  `RELEASE_VERSION` are filled in at release; validate refuses the file until they are.
+  `templates/gitlab-ci/harnessed-updates.yml` runs on a pipeline schedule with a project access
+  token (`HARNESSED_GITLAB_TOKEN`; GitLab's job token cannot open merge requests), which reaches
+  only the push address and the API variable.
+- **Small additions in E4's files:** `--pr`, `--host`, `--repo`, `--api-url`, `--base`, `--remote` in
+  `src/cli/options.ts`; the `update --pr` route, help lines, and `env`/`fetch` on `Io` (for tests)
+  in `src/cli/main.ts`; `src/index.ts` exports the module for Claudio.
+- **Not done here:** the action's setup-node and checkout SHAs (v4.4.0, v4.2.2) were written from
+  memory without network and must be checked at release, and the GitLab image is a tag, not a
+  digest; a pull request with no drafts on its plan is refreshed on every run; the bot does not
+  label, assign or request reviewers; a stopped update that *throws* (a base that cannot be
+  rendered at all) is reported as failed rather than opened as a notice.
 
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.

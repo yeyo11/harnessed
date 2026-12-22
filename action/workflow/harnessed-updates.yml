@@ -1,0 +1,37 @@
+# Opens or refreshes one pull request per applied harness that has a newer version past its
+# library's wait, once a week. A harness installs this file at .github/workflows/ like any
+# workflow: it is an executable item, shown and accepted on its own.
+#
+# Before shipping it in a harness, replace RELEASE_COMMIT_SHA with the full commit SHA of the
+# harnessed release whose action you use, and RELEASE_VERSION with that release's version. The
+# library's validate refuses the file until the SHA is a real one.
+#
+# The repository must allow it: Settings, Actions, General, "Allow GitHub Actions to create and
+# approve pull requests". Pull requests opened with the repository's own token do not start other
+# workflows; give a GitHub App's token to actions/checkout and to the action for that.
+name: harnessed updates
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: harnessed-updates
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: yeyo11/harnessed/action@RELEASE_COMMIT_SHA # vRELEASE_VERSION
+        with:
+          harnessed-version: RELEASE_VERSION
+          libraries: |
+            https://github.com/yeyo11/harnessed-library

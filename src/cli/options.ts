@@ -32,6 +32,12 @@ const OPTIONS = {
   name: { type: 'string' },
   maintainer: { type: 'string', multiple: true },
   diff: { type: 'boolean' },
+  pr: { type: 'boolean' },
+  host: { type: 'string' },
+  repo: { type: 'string' },
+  base: { type: 'string' },
+  remote: { type: 'string' },
+  'api-url': { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 
@@ -57,6 +63,13 @@ export interface Parsed {
   name?: string;
   maintainers: string[];
   diff: boolean;
+  /** update: open or refresh one pull request per harness instead of a local branch. */
+  pr: boolean;
+  host?: string;
+  repo?: string;
+  base?: string;
+  remote?: string;
+  apiUrl?: string;
   help: boolean;
 }
 
@@ -126,6 +139,7 @@ export function parseOptions(argv: readonly string[]): Parsed {
     offline: v.offline === true,
     maintainers: v.maintainer ?? [],
     diff: v.diff === true,
+    pr: v.pr === true,
     help: v.help === true,
   };
   if (v.library !== undefined) parsed.library = v.library;
@@ -133,6 +147,11 @@ export function parseOptions(argv: readonly string[]): Parsed {
   if (v.to !== undefined) parsed.to = v.to;
   if (v.namespace !== undefined) parsed.namespace = v.namespace;
   if (v.name !== undefined) parsed.name = v.name;
+  if (v.host !== undefined) parsed.host = v.host;
+  if (v.repo !== undefined) parsed.repo = v.repo;
+  if (v.base !== undefined) parsed.base = v.base;
+  if (v.remote !== undefined) parsed.remote = v.remote;
+  if (v['api-url'] !== undefined) parsed.apiUrl = v['api-url'];
   if (v['wait-days'] !== undefined) {
     const days = Number(v['wait-days']);
     if (!/^\d+$/.test(v['wait-days']) || days > 365) {
