@@ -41,4 +41,6 @@ jobs:
           set -euo pipefail
           out="$(mktemp -d)"
           npm pack --pack-destination "$out"
-          npm exec --yes --package="$out"/yeyo11-harnessed-*.tgz -- harnessed --help
+          # A glob inside --package=… is one word that matches no file, so the tarball is found first
+          tgz="$(ls "$out"/yeyo11-harnessed-*.tgz)"
+          npm exec --yes --package="$tgz" -- harnessed --help
