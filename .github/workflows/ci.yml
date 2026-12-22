@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      # The version the lockfile was written with; a third-party action for this would be one
+      # more thing to pin and trust.
+      - run: npm install --global pnpm@12.30.1
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      # The published package must answer --help from a bare install, as "npx" runs it.
+      - name: Run the packed CLI
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          npm pack --pack-destination "$out"
+          npm exec --yes --package="$out"/yeyo11-harnessed-*.tgz -- harnessed --help

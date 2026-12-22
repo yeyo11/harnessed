@@ -10,7 +10,19 @@
   },
   "homepage": "https://github.com/yeyo11/harnessed#readme",
   "bugs": "https://github.com/yeyo11/harnessed/issues",
+  "keywords": [
+    "ai",
+    "agents",
+    "harness",
+    "agents-md",
+    "claude-code",
+    "cli"
+  ],
   "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "engines": {
     "node": ">=22"
   },
