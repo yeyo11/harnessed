@@ -1,0 +1,141 @@
+/**
+ * Reading the command line: flags, repeated `key=value` options, and the harness reference.
+ */
+
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import type { PackageManager } from '../format/types.js';
+import type { Resolution } from '../modes/run.js';
+
+export class UsageError extends Error {
+  override readonly name = 'UsageError';
+}
+
+const OPTIONS = {
+  library: { type: 'string' },
+  target: { type: 'string' },
+  param: { type: 'string', multiple: true },
+  resolve: { type: 'string', multiple: true },
+  accept: { type: 'string', multiple: true },
+  to: { type: 'string' },
+  pm: { type: 'string' },
+  'dry-run': { type: 'boolean' },
+  here: { type: 'boolean' },
+  yes: { type: 'boolean' },
+  adopt: { type: 'boolean' },
+  seeds: { type: 'boolean' },
+  fetch: { type: 'boolean' },
+  check: { type: 'boolean' },
+  diff: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
+export interface Parsed {
+  positionals: string[];
+  library?: string;
+  target?: string;
+  params: Record<string, string>;
+  resolutions: Map<string, Resolution>;
+  accepted: Map<string, string>;
+  to?: string;
+  pm?: PackageManager;
+  dryRun: boolean;
+  here: boolean;
+  yes: boolean;
+  adopt: boolean;
+  seeds: boolean;
+  fetch: boolean;
+  check: boolean;
+  diff: boolean;
+  help: boolean;
+}
+
+function pairs(values: readonly string[] | undefined, flag: string): [string, string][] {
+  return (values ?? []).map((value) => {
+    const at = value.indexOf('=');
+    if (at <= 0) throw new UsageError(`--${flag} takes key=value, not "${value}".`);
+    return [value.slice(0, at), value.slice(at + 1)];
+  });
+}
+
+const RESOLUTION = /^(.+?)=(ours|theirs|skip|replace|adopt|@.+)$/;
+
+function resolution(value: string): [string, Resolution] {
+  const match = RESOLUTION.exec(value);
+  if (match === null) {
+    throw new UsageError(
+      `--resolve takes <path or claim>=ours|theirs|skip|replace|adopt|@<file with the merged content>, not "${value}".`,
+    );
+  }
+  const [, key, answer] = match as unknown as [string, string, string];
+  if (!answer.startsWith('@')) return [key, answer as Resolution];
+  try {
+    return [key, { content: new Uint8Array(readFileSync(answer.slice(1))) }];
+  } catch {
+    throw new UsageError(`Cannot read ${answer.slice(1)}, given to --resolve ${key}.`);
+  }
+}
+
+const MANAGERS: readonly PackageManager[] = ['pnpm', 'npm', 'yarn', 'bun'];
+
+function parse(argv: readonly string[]) {
+  try {
+    return parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+export function parseOptions(argv: readonly string[]): Parsed {
+  const values = parse(argv);
+  const v = values.values;
+  const pm = v.pm;
+  if (pm !== undefined && !MANAGERS.includes(pm as PackageManager)) {
+    throw new UsageError(`--pm must be one of ${MANAGERS.join(', ')}.`);
+  }
+  const accepted = new Map<string, string>();
+  for (const value of v.accept ?? []) {
+    const at = value.lastIndexOf('=');
+    if (at <= 0 || !/^sha256:[0-9a-f]{64}$/.test(value.slice(at + 1))) {
+      throw new UsageError(`--accept takes <item id>=sha256:<64 hex digits>, not "${value}".`);
+    }
+    accepted.set(value.slice(0, at), value.slice(at + 1));
+  }
+  const parsed: Parsed = {
+    positionals: values.positionals,
+    params: Object.fromEntries(pairs(v.param, 'param')),
+    resolutions: new Map((v.resolve ?? []).map(resolution)),
+    accepted,
+    dryRun: v['dry-run'] === true,
+    here: v.here === true,
+    yes: v.yes === true,
+    adopt: v.adopt === true,
+    seeds: v.seeds === true,
+    fetch: v.fetch === true,
+    check: v.check === true,
+    diff: v.diff === true,
+    help: v.help === true,
+  };
+  if (v.library !== undefined) parsed.library = v.library;
+  if (v.target !== undefined) parsed.target = v.target;
+  if (v.to !== undefined) parsed.to = v.to;
+  if (pm !== undefined) parsed.pm = pm as PackageManager;
+  return parsed;
+}
+
+/** `public/react-vite@1.2.0` → id and version. */
+export function harnessRef(
+  text: string | undefined,
+  command: string,
+): { id: string; version?: string } {
+  if (text === undefined)
+    throw new UsageError(`${command} needs a harness, as <namespace>/<name>[@version].`);
+  const at = text.indexOf('@');
+  const id = at === -1 ? text : text.slice(0, at);
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*\/[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) {
+    throw new UsageError(
+      `"${text}" is not a harness: write <namespace>/<name>[@version], as public/react-vite.`,
+    );
+  }
+  return at === -1 ? { id } : { id, version: text.slice(at + 1) };
+}

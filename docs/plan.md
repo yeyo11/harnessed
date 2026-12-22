@@ -834,6 +834,161 @@ in the package.
   composes `detectWorkspace`, `detectedFacts` and `renderPart`; E6 gets `RenderedIntent`. Validate
   does not yet check `detected` names against `DETECTED_FACTS`.
 
+#### What E3 settled (2026-12-22)
+
+- **Where it lives.** `src/modes/` plans one application (`planApply`, `planUpdate`, `planRemove`)
+  over **claims**: rendered content already placed at repository paths (`owned`, `seed`, `section`,
+  `keys`, `extends`; E4 builds them from the renderer and the adapters). A plan reads files through
+  a `read` function and never writes; it returns `writes` (before and after per file), `outcomes`
+  (plain English, `attention` on what the person must read), `decisions`, `conflicts` and the lock
+  `record`. **Atomic:** with any conflict or a base mismatch, `writes` is empty and there is no
+  `record`; `preview` still holds the would-be changes for the diff. Claims sharing a file compose
+  in order. `src/merge/` is `git merge-file --stdout` in a fresh temporary directory, with system
+  and global git config off (no drivers, no repository code, deterministic markers); `src/lock/`
+  reads, checks and writes the lock.
+- **Resolutions** are one map from claim id to `ours`, `theirs`, `adopt` or `{ content }`, with
+  `skip` = `ours` and `replace` = `theirs` for the apply decisions of section 4.1. Claim ids: the
+  path for whole files (the base path for `extends`), `<file>#<harness>#<section>` for sections,
+  `<file>#<pointer>` for keys, `<config>#/extends` for the extends link. `adopt` answers only an
+  apply decision, never a conflict.
+- **Base check.** `verifyBase` compares the re-rendered old claims with the lock's hashes, both the
+  hashes and the set of claims; any difference stops update and remove (`stop.reason:
+  "base-mismatch"`). Hashes: sha256 of the bytes (whole files), of the block with LF line ends and a
+  final one (sections), of the canonical JSON of the value with sorted keys (keys).
+- **`keys` update rule, made explicit:** current = new → nothing; new = base → the team's value
+  stays (a key the team deleted stays deleted); current = base → set new; anything else is a
+  conflict carrying the three values. The table's two rules alone would call every team edit of a
+  key the harness did not change a conflict. **Arrays** are owned entry by entry: entries the new
+  version drops are removed by value, entries it adds are appended, the team's entries are never
+  touched, and an owned entry the team already had at apply is recorded as `shared` and left by
+  remove. A parent that is not an object, or a file that does not parse, is a conflict only `ours`
+  settles.
+- **`section` placement:** a new block goes at the end of the file after one blank line; remove
+  takes that blank line too, so apply then remove gives the file back byte for byte (when it ended
+  with a line end). The file's line ends and byte order mark are kept. Broken markers stop the
+  update; `ours` gives the section up (the claim is dropped), or a merged file that holds the block
+  once settles it.
+- **`extends` layout:** the base goes to `<target>/.harnessed/<harness id>/<path>` (`extendsLayout`)
+  and the config's `extends` names it relatively (`./.harnessed/…`). A config the team already has
+  gets the entry added (a decision defaulting to add, since it only adds a list entry and the plan
+  shows it); a string `extends` becomes a list. Remove takes out the entry the engine added (in a
+  seeded config too, unless `--seeds` deletes it unchanged), never another.
+- **The lock** gains, beyond section 2's example: `created` on sections (the application created
+  the file, so removing the last block deletes it when empty) and on keys (the shallowest container
+  the application created; remove prunes emptied containers up to it, and deletes the file when it
+  is `''`), `shared` on keys, `stub` and `link` on `extends` file records, and `dropped: [{ claim,
+  reason: skipped | overridden, by? }]` (a claim kept by the person at apply stays the team's on
+  every update; E4 writes the `overridden` ones). Keys are sorted alphabetically at every level,
+  arrays by identity (applications by harness, part, target; files by path; keys by file and
+  pointer…), two-space indentation, final newline. Unknown fields and short SHAs are refused.
+- **Editors** (spike S1's choices) go through one safety net: the edited text is parsed again and
+  must equal the old values with exactly the intended change, or nothing is written. New TOML
+  tables on a key's path are written as `[a.b]` sections (the library's default made them inline),
+  the value's own tables stay inline. YAML with several documents is refused; a YAML scalar changed
+  in place keeps its quotes and trailing comment.
+- **Dev dependency** `fast-check` (pinned) for the property test of section 15: random sequences of
+  team edits, harness releases and answers over `owned`, `section` and `keys` (arrays included);
+  after every clean update no team line, value or entry is gone, no line the team deleted is back,
+  and team text around a block is byte-identical; a conflict writes nothing. The test also fails if
+  its runs never merge, conflict or resolve, and a lossy merge or a lossy key rule makes it fail
+  with a shrunk counterexample (checked by hand).
+
+#### What E4 settled (2026-12-22)
+
+No new dependency. `src/git/` runs git, `src/ops/` plans and runs operations, `src/cli/` is the
+command line.
+
+- **Git.** Every call passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false` (the monitor
+  names a program too) and drops the `GIT_*` variables a calling hook may have set (`GIT_DIR`,
+  `GIT_INDEX_FILE`…), keeping only identity and config-location ones; every diff passes
+  `--no-textconv --no-ext-diff`; commits add `--no-verify`. The worktree is added **detached** at
+  `HEAD`; the branch is created only when the commit is made, so a plan that is not written leaves
+  no branch. A taken branch name gets `-2`, `-3`. A repository with no commit is refused unless
+  `--here`. Harness files of a library are read from git objects (`ls-tree`, `cat-file --batch`),
+  never from a checkout; a submodule in a harness is refused, a link is recorded for validate.
+- **Planning is done in the worktree** (or the person's directory with `--here`), so what is read
+  is exactly what is written onto; `--dry-run` plans there and removes it. The plan is one
+  `OperationPlan`: the steps (one per application, in composition order), net writes with the lock
+  as one of them, outcomes, decisions, conflicts, stops, warnings, executable items, scripts, the
+  lock before and after, and `planHash`. Later steps read what earlier ones write. Any step that is
+  not ok empties `writes`; then the lock is not touched (tested byte for byte, in a worktree and
+  with `--here`).
+- **Paths through symbolic links** are refused for reading and writing, and paths into `.git`, so a
+  link committed to a repository cannot make the engine read or write outside it.
+- **Targets and parts.** `--target` must be a workspace target. At the root: the parts the root
+  target has (`root`, plus `package` without a workspace); a package-only harness at the root of a
+  workspace is refused with the list of packages. At a package: its root part at `.` and its
+  package part there; a root-only harness with `--target` is refused. A root part already applied
+  at the same version is shared (the package is added to `roots`); at another version the apply is
+  refused until it is updated. Remove takes the package application, and the root part with the
+  last user.
+- **Composition.** The `requires` closure resolves each range against the provider's versions
+  (highest match); a requirement already applied must satisfy its range. `conflicts` are checked
+  both ways within the set and against the applied ids. The order is Kahn's over `requires` and
+  `after`, smallest ready id first; a cycle names its members. Ranges are npm's syntax, read by
+  `src/ops/semver.ts` (no dependency).
+- **Claim collisions** (section 1.4): a whole file (`owned`, `seed`, an `extends` base) collides
+  with any other claim on that path; `keys` collide when one pointer is the other or under it;
+  sections and an `extends` config shared by two harnesses do not. Against the lock and earlier
+  steps, a collision is an error unless the later harness `overrides` the earlier: the earlier
+  application's record loses the claim and gains `dropped: overridden, by`, and when the file or
+  value is still the earlier harness's base the new claim replaces it by default (otherwise it is
+  a decision). On update, claims the lock says were overridden are not applied again.
+- **Claims from a render.** `files/` entries become claims at repository paths; a `keys` entry's
+  values are read from the harness's copy with the destination's parser; `extends` uses
+  `extendsLayout` and seeds the `stub` file's bytes at the config's path. `dependencies` become
+  `keys` on `<part base>/package.json` (`/dependencies`, `/devDependencies`) and `Cargo.toml`
+  (`/dependencies`, `/dev-dependencies`); Go dependencies are a warning (go.mod is not structured).
+- **Seams for E5, E6 and E7.** `HarnessProvider` (`versions`, `resolve`, `load(pin)`),
+  `Adapter.render(intent, { harness, part, target, base, rootRel })` returning **repository-relative**
+  files (`owned`, `seed`, `section`) and keys, and `Exec(argv, cwd, timeoutMs)`. `gitLibrary(dir)`
+  is a provider over a library clone on this machine (`harnesses/<name>`, tags `<name>@<version>`,
+  every resolved version validated, `load` checking the pinned tree SHA); the CLI takes `--library
+  <dir>` or the lock's `source.library` when it is a local directory. `DEFAULT_ADAPTERS` in
+  `src/ops/adapters.ts` is empty until E6 registers its adapters. `spawnExec` (argv, stdin closed,
+  kill on timeout, a reduced environment) stands in until E5's runner.
+- **Executable items** (`src/ops/items.ts`, the operations' side of E5's consent): ids
+  `file:<path>`, `section:<file>#<id>` (a section in a workflow, git-hook or build file),
+  `key:<file>#<pointer>` (settings `/hooks`, `/permissions/allow`, `package.json` scripts and
+  dependency groups, Cargo dependency tables, whether the pointer is under or above them),
+  `script:<id>`, `create`. Hashes: the bytes, the block, the canonical JSON of the value, the
+  canonical JSON of the argv. The lock's `exec` records every item the application holds, so an
+  update asks only for items whose hash changed and `status` knows what is executable. **The
+  operation is refused whole** when any item lacks its accepted hash (fail closed); plan 6.3's
+  "a refused item is not written, the rest is" is left to E5.
+- **`--resolve`** answers by claim id or by path (a path answers every claim in that file), with
+  `@<file>` for merged content; an answer that matched nothing is a warning.
+- **Update** re-renders the base from the pin and verifies it (E3); a base that cannot be loaded or
+  rendered stops with a pointer to `--adopt`, which plans the update as an apply over the current
+  files (files equal to the new version are claimed, others are decisions). Answers recorded in the
+  lock are reused; answers to parameters the new version dropped are discarded with a warning.
+  **Gap:** the lock records the answers but not the built-ins (`project.name`, `pm`, `package.*`)
+  nor the `detected` facts a render used, so a base re-rendered after one of them changed does not
+  match its hash and the update stops (then `--adopt`). Recording them needs a lock field (E3's
+  format); until then the stop is the safe failure.
+- **Status** checks whole files and sections by hash, keys by the canonical hash, array keys entry
+  by entry against the re-rendered base when the provider can load it (otherwise `unchecked`);
+  `--check` fails on an executable item that is edited, has broken markers or cannot be checked.
+  `--fetch` compares with the provider's latest version (the 7-day wait and revocation are E7's).
+- **`new` / `init`** (section 4.5, departure): `create` runs with its working directory an empty
+  staging directory beside the destination; if it leaves exactly one directory named after the
+  project (`create-vite <name>`, `cargo new <name>`, `nest new <name>`), that is the project,
+  otherwise what it wrote is (`go mod init`); the result is moved into the destination. So S4's
+  argv run as they are, and a starter cannot write where the engine would then take as the project.
+  `expects` is checked before the move. The package manager for `{{h:pm}}` is `--pm`, else the
+  new project's own, else the manager that ran `create` (`pnpm dlx …`). The first commit is made
+  only when the harness was applied and `create` made no repository.
+- **Commit and branch:** `chore(harness): <op> …` with the kept items and the warnings in the body;
+  `harnessed/<op>-<name>-<short HEAD>`. With `--here` nothing is committed.
+- **CLI.** Exit 0 on success and dry runs, 1 when the operation is refused or not written, 2 on
+  usage errors. Without a terminal, every executable item needs `--accept <id>=<sha256>` (the
+  refusal prints the lines to copy after the items are shown) and the plan needs `--yes`; in a
+  terminal each item is asked on its own, then the plan. `--diff` prints the unified diffs (made by
+  `git diff --no-index` on temporary files). `validate <dir>` is wired to E1's validator.
+- **Not done here:** an applied harness's own `conflicts` and `requires` are not re-read when
+  another one is applied or removed (removing a harness others require is not refused); the
+  dependency lockfile refresh after writing (E5's per-manager command) is not run yet.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 
