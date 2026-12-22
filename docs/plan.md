@@ -989,6 +989,71 @@ command line.
   another one is applied or removed (removing a harness others require is not refused); the
   dependency lockfile refresh after writing (E5's per-manager command) is not run yet.
 
+#### What E5 settled (2026-12-22)
+
+No new dependency. `src/consent/` finds the executable items and checks consent; `src/exec/` runs
+commands.
+
+- **Items come from what the plan writes, not from what the harness says it writes.** The input
+  is E3's `FileChange` list (each file before and after; several applications' changes to one file
+  are read as one, first `before` to last `after`) plus the commands the operation runs. So a
+  merge, a resolution the person typed and an adapter's output are covered alike, and only what
+  changes is an item: an update asks again for changed and new items only, as section 4.3 wants,
+  without reading the lock. A deleted executable is not an item.
+- **Kinds** (6.2, plus three the list implies): whole files by path and content
+  (`executableFileKind`, plus anything under `.claude/hooks/` as `hook-script` and anything under
+  `.github/actions/` as `ci-workflow`, since a workflow runs a local action); in `package.json`
+  each changed `scripts` member (`lifecycle-script` for `LIFECYCLE_SCRIPTS`), each changed member
+  of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`, `overrides`,
+  `resolutions`, `pnpm.overrides`, and `packageManager`, `trustedDependencies`,
+  `pnpm.onlyBuiltDependencies`, `pnpm.patchedDependencies` whole; in tool settings each changed
+  `hooks.<Event>` (the event's whole array), each new `permissions.allow` entry, and `statusLine`,
+  `otelHeadersHelper`, `awsAuthRefresh`, `awsCredentialExport` (Claude Code runs those commands
+  too); in `Cargo.toml` each changed crate of the dependency tables (`target.<cfg>.*` included),
+  `[patch.*]`, `[replace]` and `package.build`; in `go.mod` each changed `require`, `replace`,
+  `tool` and `toolchain`; and the commands: `script:<id>`, `create`, `install:<target>`. A
+  structured file that does not parse is one item, shown whole; a `before` that does not parse
+  counts as empty.
+- **Ids and hashes.** `file:<path>`; `<kind>:<file>#<pointer>` for values (as E3's claim ids);
+  `allow-rule:<file>#<rule>`. The hash is sha256 of the file's bytes, of the canonical JSON of the
+  value (the lock's `hashValue`), or of the argv's JSON. Every check computes the hash again from
+  the item's content; an item whose `hash` field does not match is refused. **Plan hash:** sha256
+  over every item's id and hash, every file change (path, before and after content hash and
+  executable bit, text files included) and a caller `context` (operation, harness, version), so
+  any byte that differs from what the person saw changes it.
+- **Linked items.** A settings hook whose command names a script the plan writes (by its path from
+  the repository or from the settings' directory) is linked to it both ways: refusing one refuses
+  the other, so no hook runs a missing script. E6 must name the script's path in the hook command.
+- **The gates.** `guardWrites(changes, consents)` is the last call before writing: it refuses what
+  the engine never writes (`.mcp.json`, the forbidden settings keys when a plan adds or changes
+  them; a key the team already had is left alone), then any item not accepted with its current
+  hash, and returns the items for the lock's `exec`. `runItem` and `runRefresh` refuse a command
+  item before starting it. `--accept <id>=<sha256>` splits at the last `=`; one id with two hashes
+  is refused; there is no wildcard.
+- **A refused item is left out** by `dropRefused(claims, refused, { base })`: a file item, or any
+  item in a file written whole or by section, leaves out every claim on that file; an item inside
+  a `keys` value leaves out the claim, or trims only the member or array entry when the claim owns
+  a parent; a claim emptied this way is left out. In an update (`base` given) what is left out
+  keeps its previous version instead of being removed. E4 plans again with the result.
+- **Running.** `Exec` is `(command) => Promise<result>`, injectable; `checkCommand` runs before
+  any `Exec`, injected or not: a non-empty argv of strings without NUL, never a shell as the
+  program, an absolute directory, a timeout from 1 ms to an hour (default 10 minutes). The
+  engine's `nodeExec` spawns without a shell, stdin closed (a question gets end-of-file, not a
+  hang), output capped at 1 MiB per stream, in its own process group so a timeout (SIGTERM, then
+  SIGKILL after 2 s) stops the children too. Its environment is an **allowlist**: paths, locale,
+  temp dirs, toolchain homes, CA file paths, proxies without a user or password, and `NO_COLOR=1`;
+  everything else (tokens, `SSH_AUTH_SOCK`, `NODE_OPTIONS`, `npm_config_*`) stays out. An injected
+  `Exec` gets only the variables the engine adds and must build its own credential-free base.
+- **Lockfile refresh per manager:** `pnpm install --lockfile-only --ignore-scripts
+  --ignore-pnpmfile --no-frozen-lockfile`; `npm install --package-lock-only --ignore-scripts
+  --no-audit --no-fund`; `bun install --lockfile-only --ignore-scripts`; Yarn 2+ `yarn install
+  --mode=update-lockfile` with scripts off; **Yarn 1 (or an unknown Yarn)** has no lockfile-only
+  mode, so it is `yarn install --ignore-scripts`, an `install` item that needs consent; Cargo
+  `cargo generate-lockfile` only when there is no `Cargo.lock`, and **`cargo update --workspace`**
+  when there is one (`generate-lockfile` would rebuild it with the newest version of every crate,
+  changing the team's pins); `go mod tidy` with `GOTOOLCHAIN=local`, so a `toolchain` line cannot
+  make go download and run another toolchain.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 
