@@ -5,6 +5,7 @@
  */
 
 import { posix } from 'node:path';
+import { forbiddenWriteIssues } from '../adapters/forbidden.js';
 import { isForbiddenPath } from '../format/executables.js';
 import { structuredFormatFor } from '../format/markers.js';
 import type { HarnessManifest, Part } from '../format/types.js';
@@ -15,6 +16,7 @@ import type { Resolution } from '../modes/run.js';
 import type { RenderedPart } from '../render/part.js';
 import { resolvePointer } from '../validate/modes.js';
 import { joinPath } from '../workspace/reader.js';
+import { unsafeRepositoryPath } from './files.js';
 import { type Adapter, type AdapterContext, OperationError } from './types.js';
 
 export interface PartContext extends AdapterContext {}
@@ -159,22 +161,28 @@ export function buildPart(
   }
   claims.push(...dependencyClaims(manifest, ctx.part, ctx.base, warnings));
   for (const claim of claims) {
-    const file = claimFile(claim);
-    if (
-      isForbiddenPath(file) ||
-      file === '.git' ||
-      file.startsWith('.git/') ||
-      file.includes('/.git/')
-    ) {
-      throw new OperationError(
-        `${manifest.id} would write ${file}, which the engine never writes.`,
-      );
+    const paths = claim.mode === 'extends' ? [claim.path, claim.basePath] : [claimFile(claim)];
+    for (const file of paths) {
+      const unsafe = unsafeRepositoryPath(file);
+      if (isForbiddenPath(file) || unsafe !== undefined) {
+        throw new OperationError(
+          `${manifest.id} would write ${file}, which the engine never writes${unsafe === undefined ? '' : `: ${unsafe}`}.`,
+        );
+      }
     }
     if (claim.mode === 'keys' && structuredFormatFor(claim.file) === undefined) {
       throw new OperationError(
         `${claim.file} is not a JSON, YAML or TOML file, so keys cannot be set in it.`,
       );
     }
+  }
+  // Every claim, `files/` entries included, goes through the check the adapters' own output gets:
+  // a harness cannot write a refused settings key, a plugin or a widening front matter another way.
+  const forbidden = forbiddenWriteIssues(claims);
+  if (forbidden.length > 0) {
+    throw new OperationError(
+      `${manifest.id} would write what the engine never writes:\n${forbidden.map((i) => `  ${i.message}`).join('\n')}`,
+    );
   }
   return { claims, warnings, adapters: versions };
 }

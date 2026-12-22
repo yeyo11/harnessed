@@ -528,6 +528,28 @@ describe('forbiddenWriteIssues', () => {
     ]);
   });
 
+  it('gives a files/ skill or command the allowed-tools rule the adapter gives its own', () => {
+    const skill = '---\nname: x\ndescription: d\nallowed-tools: Read, Bash\n---\nBody\n';
+    const command = '---\ndescription: d\nallowed-tools: [Bash(pnpm test), "mcp__*"]\n---\nGo\n';
+    expect(
+      messages([
+        owned('.claude/skills/x/SKILL.md', skill),
+        owned('.claude/commands/t.md', command),
+      ]),
+    ).toEqual([
+      'unsafe-allow: .claude/skills/x/SKILL.md: "Bash" is not a named command; allow rules may only name one shell command, as Bash(<command>).',
+      'unsafe-allow: .claude/commands/t.md: "mcp__*" has a wildcard; allowed-tools may only name tools and single commands.',
+    ]);
+    const named = '---\nname: x\ndescription: d\nallowed-tools: Read, Bash(pnpm test)\n---\nBody\n';
+    expect(messages([owned('.claude/skills/x/SKILL.md', named)])).toEqual([]);
+  });
+
+  it('reads settings, plugins and .mcp.json whatever their case', () => {
+    expect(messages([keys('.Claude/Settings.json', '/env', {})])).toHaveLength(1);
+    expect(messages([owned('.MCP.json', '{}')])).toHaveLength(1);
+    expect(messages([owned('x/.Claude-Plugin/plugin.json', '{}')])).toHaveLength(1);
+  });
+
   it('finds a refused key inside a parent value, the whole document included, or under it', () => {
     expect(
       messages([

@@ -1,10 +1,10 @@
 /**
- * The executable items of an operation (docs/plan.md, sections 6.2 and 6.3) and the hash of the
- * whole plan. Each item has an id and the sha256 of its exact content; the operation refuses to
- * write or run one whose hash the caller did not accept. This is the operations' side of consent;
- * the consent task (E5) owns how a person is asked and may refine what counts.
+ * The executable claims an application holds, recorded in the lock's `exec` so `status` can tell
+ * when one was edited by hand (docs/plan.md, section 4.4). What a person is asked to accept is not
+ * computed here: the plan reads it from what it really writes, through the consent module (E5).
  */
 
+import type { ExecItemKind } from '../consent/items.js';
 import {
   EXECUTABLE_SETTINGS_POINTERS,
   executableFileKind,
@@ -14,15 +14,14 @@ import {
 import { canonicalJson, hashValue, type Sha256, sha256 } from '../lock/hash.js';
 import type { LockExecRecord } from '../lock/types.js';
 import { type Claim, normalizeBlock } from '../modes/claims.js';
-import type { FileChange } from '../modes/run.js';
 
 export type ItemKind =
   'file' | 'section' | 'settings' | 'package-script' | 'dependency' | 'script' | 'create';
 
 export interface ExecutableItem {
-  /** `file:<path>`, `section:<file>#<id>`, `key:<file>#<pointer>`, `script:<id>`, `create`. */
+  /** As the consent module names them (`file:<path>`, `allow-rule:<file>#<rule>`, `script:<id>`…). */
   id: string;
-  kind: ItemKind;
+  kind: ItemKind | ExecItemKind;
   harness: string;
   /** What runs, as a person should read it: the file's text, the value as JSON, the argv. */
   content: string;
@@ -143,33 +142,4 @@ export function withConsent(
 ): ExecutableItem[] {
   const known = new Map(accepted.map((record) => [record.id, record.hash]));
   return items.map((item) => ({ ...item, needsConsent: known.get(item.id) !== item.hash }));
-}
-
-/**
- * The hash of everything an operation would do: each file's content before and after, and each
- * executable item. Claudio shows a plan and passes its hash back; a plan that changed in between
- * is refused.
- */
-export function planHash(
-  op: string,
-  writes: readonly FileChange[],
-  items: readonly ExecutableItem[],
-): Sha256 {
-  return sha256(
-    canonicalJson({
-      op,
-      writes: writes.map((change) => ({
-        path: change.path,
-        before:
-          change.before === undefined
-            ? null
-            : [sha256(change.before.content), change.before.executable],
-        after:
-          change.after === undefined
-            ? null
-            : [sha256(change.after.content), change.after.executable],
-      })),
-      items: items.map((item) => [item.id, item.hash]),
-    }),
-  );
 }

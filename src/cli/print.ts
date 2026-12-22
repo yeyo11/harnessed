@@ -115,6 +115,12 @@ export function formatResult(result: OperationResult, here: boolean): string {
     const text = `${run.result.stdout}${run.result.stderr}`.trim();
     if (text !== '') out.push(indent(text, '  '));
   }
+  if ((result.unreviewed ?? []).length > 0) {
+    out.push(
+      'The scripts wrote executable content you did not review item by item; read it before merging:',
+    );
+    for (const id of result.unreviewed ?? []) out.push(`  ${id}`);
+  }
   if (result.committed !== undefined) {
     out.push(
       `Created branch ${result.committed.branch} (commit ${result.committed.commit.slice(0, 12)}):`,

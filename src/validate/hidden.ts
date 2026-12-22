@@ -1,4 +1,7 @@
+import { parse as parseToml } from '@decimalturn/toml-patch';
+import { parse as parseJsonc } from 'jsonc-parser';
 import { parseAllDocuments } from 'yaml';
+import { readFrontMatter } from '../adapters/front-matter.js';
 import { neutralizePlaceholders } from '../format/placeholders.js';
 import type { HarnessSource } from '../format/types.js';
 import { describeHiddenChar, findHiddenText } from './hidden-text.js';
@@ -22,17 +25,27 @@ function* strings(value: unknown): Generator<string> {
 }
 
 /**
- * Escapes hide characters from a scan of the raw text: `"​"` in JSON or YAML is six visible
- * characters on disk and a zero-width space once parsed. So structured files are also scanned after
- * parsing. A file that does not parse is left to the checks that parse it.
+ * Escapes hide characters from a scan of the raw text: `"\u200b"` in JSON, YAML or TOML is six
+ * visible characters on disk and a zero-width space once parsed. So structured files are also
+ * scanned after parsing. JSON is read the tolerant way (comments, trailing commas: `tsconfig.json`
+ * and tool settings are often JSONC), so a comment cannot make the whole file skip this scan.
  */
 function parsedStrings(path: string, text: string): Iterable<string> {
   const lower = path.toLowerCase();
   try {
-    if (lower.endsWith('.json')) return strings(JSON.parse(text));
+    if (lower.endsWith('.json') || lower.endsWith('.jsonc')) {
+      return strings(parseJsonc(text, [], { allowTrailingComma: true }));
+    }
+    if (lower.endsWith('.toml')) return strings(parseToml(neutralizePlaceholders(text)));
     if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
       const docs = parseAllDocuments(neutralizePlaceholders(text), { logLevel: 'silent' });
       return strings(docs.map((doc) => doc.toJS({ maxAliasCount: 100 })));
+    }
+    // A skill's or an agent's front matter is YAML the agent reads (its description decides when
+    // the skill loads), so its escapes count too.
+    if (lower.endsWith('.md')) {
+      const fm = readFrontMatter(neutralizePlaceholders(text));
+      return fm.ok ? strings(fm.data) : [];
     }
   } catch {
     return [];

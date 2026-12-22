@@ -11,7 +11,7 @@ export {
   runOperation,
   type ScriptRun,
 } from './execute.js';
-export { type ExecutableItem, type ItemKind, planHash } from './items.js';
+export type { ExecutableItem, ItemKind } from './items.js';
 export { gitLibrary } from './library.js';
 export {
   type ApplicationStep,

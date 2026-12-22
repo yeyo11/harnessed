@@ -1,5 +1,5 @@
-export * from './consent/index.js';
 export * from './adapters/index.js';
+export * from './consent/index.js';
 export {
   DETECTED_FACT_NAMES,
   DETECTED_FACTS,
@@ -97,7 +97,6 @@ export {
   type PlannedScript,
   type PlanOptions,
   parseVersion,
-  planHash,
   planOperation,
   type RemoveRequest,
   type Requested,

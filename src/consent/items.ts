@@ -7,12 +7,16 @@
  */
 
 import { posix } from 'node:path';
+import { FORBIDDEN_FRONT_MATTER } from '../adapters/claude-code.js';
+import { readFrontMatter } from '../adapters/front-matter.js';
+import { allowedToolsEntries } from '../adapters/permissions.js';
 import {
   executableFileKind,
-  FORBIDDEN_SETTINGS_POINTERS,
+  foldPath,
   isForbiddenPath,
   isToolSettingsFile,
   LIFECYCLE_SCRIPTS,
+  REFUSED_SETTINGS_POINTERS,
 } from '../format/executables.js';
 import { canonicalJson, hashValue, type Sha256, sha256, valuesEqual } from '../lock/hash.js';
 import { isRecord, parseStructured, pathPointer } from '../modes/editors/structured.js';
@@ -21,8 +25,15 @@ import type { FileChange, FileState } from '../modes/run.js';
 import { pointerSegments } from '../validate/modes.js';
 
 export type ExecItemKind =
-  /** A script a tool's hook runs (`.claude/hooks/…`). */
+  /** A script a tool's hook runs (`.claude/hooks/…`), or one a hook or an allow rule names. */
   | 'hook-script'
+  /**
+   * Configuration that makes a tool run code on its own: a package manager's (`.yarnrc.yml`
+   * `yarnPath` and `plugins`, `.npmrc`, `.pnpmfile.cjs`, `bunfig.toml`, `.cargo/config.toml`), or
+   * what an editor or a shell runs when the folder opens (`.vscode/tasks.json`, `.devcontainer/`,
+   * `.envrc`, `mise.toml`).
+   */
+  | 'tool-config'
   /** A command a tool's settings make it run on its own: `hooks`, `statusLine`, helpers. */
   | 'settings-hook'
   /** A GitHub Actions workflow, or a local action it uses. */
@@ -132,23 +143,66 @@ function showBytes(bytes: Uint8Array): string {
 // ---------------------------------------------------------------------------------------------
 // Whole files
 
+// Paths are compared folded to lower case (see `foldPath`): macOS and Windows open
+// `.Claude/hooks/x.sh` as `.claude/hooks/x.sh`.
+
 function isHookScriptPath(path: string): boolean {
-  return path.startsWith('.claude/hooks/') || path.includes('/.claude/hooks/');
+  const p = foldPath(path);
+  return p.startsWith('.claude/hooks/') || p.includes('/.claude/hooks/');
 }
 
 /** A local action a workflow uses (`uses: ./.github/actions/…`) runs in CI like the workflow. */
 function isLocalActionPath(path: string): boolean {
-  return path.startsWith('.github/actions/');
+  return foldPath(path).startsWith('.github/actions/');
+}
+
+/** Files a tool reads and runs code from on its own, by name, wherever they are. */
+const TOOL_CONFIG_NAMES = new Set([
+  // Yarn runs `yarnPath` and `plugins`; npm and pnpm read scripts, shells and hooks from `.npmrc`.
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.yarnrc.yaml',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'bunfig.toml',
+  // Picks the toolchain rustup downloads and runs.
+  'rust-toolchain',
+  'rust-toolchain.toml',
+  // direnv and mise run these when a shell enters the directory.
+  '.envrc',
+  'mise.toml',
+  '.mise.toml',
+  'mise.local.toml',
+  '.mise.local.toml',
+  '.devcontainer.json',
+]);
+
+/** Directories whose files a tool runs on its own: Cargo's config, Yarn's code, dev containers. */
+const TOOL_CONFIG_PATHS = [
+  /(^|\/)\.cargo\/config(\.toml)?$/,
+  /(^|\/)\.yarn\/(plugins|releases|sdks)\//,
+  /(^|\/)\.devcontainer\//,
+  // VS Code runs a task with `runOn: folderOpen` when the folder opens.
+  /(^|\/)\.vscode\/tasks\.json$/,
+];
+
+function isToolConfigPath(path: string): boolean {
+  const p = foldPath(path);
+  return TOOL_CONFIG_NAMES.has(baseName(p)) || TOOL_CONFIG_PATHS.some((re) => re.test(p));
 }
 
 function fileKind(path: string, state: FileState): ExecItemKind | undefined {
   if (isHookScriptPath(path)) return 'hook-script';
   if (isLocalActionPath(path)) return 'ci-workflow';
+  if (isToolConfigPath(path)) return 'tool-config';
   return executableFileKind(path, state.content, state.executable);
 }
 
 const FILE_SUMMARIES: Readonly<Record<string, string>> = {
   'hook-script': 'a script an agent tool runs on its own, from a hook',
+  'tool-config':
+    'configuration a tool runs code from on its own (install, build, or opening the folder)',
   'ci-workflow': 'runs in CI on every push',
   'git-hook': 'a git hook, runs on commit',
   'build-script': 'runs when the project builds',
@@ -229,6 +283,28 @@ const TOOL_SETTINGS: readonly Watch[] = [
   { pointer: '/otelHeadersHelper', each: 'whole', kind: 'settings-hook' },
   { pointer: '/awsAuthRefresh', each: 'whole', kind: 'settings-hook' },
   { pointer: '/awsCredentialExport', each: 'whole', kind: 'settings-hook' },
+  { pointer: '/gcpAuthRefresh', each: 'whole', kind: 'settings-hook' },
+  { pointer: '/fileSuggestion', each: 'whole', kind: 'settings-hook' },
+  { pointer: '/subagentStatusLine', each: 'whole', kind: 'settings-hook' },
+  { pointer: '/proxyAuthHelper', each: 'whole', kind: 'settings-hook' },
+  { pointer: '/processWrapper', each: 'whole', kind: 'settings-hook' },
+];
+
+/**
+ * pnpm 10 reads its settings from `pnpm-workspace.yaml`: what may run install scripts, which code
+ * pnpm loads (`configDependencies`, `pnpmfile`), and what dependencies resolve to.
+ */
+const PNPM_WORKSPACE: readonly Watch[] = [
+  { pointer: '/catalog', each: 'member', kind: 'dependency' },
+  { pointer: '/catalogs', each: 'member', kind: 'dependency' },
+  { pointer: '/overrides', each: 'member', kind: 'dependency' },
+  { pointer: '/configDependencies', each: 'member', kind: 'dependency' },
+  { pointer: '/onlyBuiltDependencies', each: 'whole', kind: 'dependency' },
+  { pointer: '/dangerouslyAllowAllBuilds', each: 'whole', kind: 'dependency' },
+  { pointer: '/patchedDependencies', each: 'whole', kind: 'dependency' },
+  { pointer: '/packageExtensions', each: 'whole', kind: 'dependency' },
+  { pointer: '/pnpmfile', each: 'whole', kind: 'tool-config' },
+  { pointer: '/globalPnpmfile', each: 'whole', kind: 'tool-config' },
 ];
 
 const CARGO_DEPENDENCY_TABLES = ['dependencies', 'dev-dependencies', 'build-dependencies'];
@@ -270,14 +346,15 @@ function baseName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }
 
-type StructuredKind = 'package-json' | 'settings' | 'cargo' | 'go-mod';
+type StructuredKind = 'package-json' | 'settings' | 'cargo' | 'go-mod' | 'pnpm-workspace';
 
 function structuredKind(path: string): StructuredKind | undefined {
-  const name = baseName(path);
+  const name = baseName(foldPath(path));
   if (name === 'package.json') return 'package-json';
   if (isToolSettingsFile(path)) return 'settings';
-  if (name === 'Cargo.toml') return 'cargo';
+  if (name === 'cargo.toml') return 'cargo';
   if (name === 'go.mod') return 'go-mod';
+  if (name === 'pnpm-workspace.yaml' || name === 'pnpm-workspace.yml') return 'pnpm-workspace';
   return undefined;
 }
 
@@ -286,6 +363,7 @@ const UNREADABLE_KIND: Readonly<Record<StructuredKind, ExecItemKind>> = {
   settings: 'settings-hook',
   cargo: 'dependency',
   'go-mod': 'dependency',
+  'pnpm-workspace': 'dependency',
 };
 
 function at(document: unknown, pointer: string): unknown {
@@ -302,7 +380,8 @@ function readDocument(path: string, state: FileState | undefined): unknown {
   const text = decodeText(state.content);
   if (text === undefined) return undefined;
   try {
-    return parseStructured(path, text);
+    // Folded, so `Settings.JSON` is read as the JSON it is on a case-insensitive file system.
+    return parseStructured(foldPath(path), text);
   } catch {
     return undefined;
   }
@@ -478,8 +557,43 @@ function structuredItems(
       ? PACKAGE_JSON
       : kind === 'settings'
         ? TOOL_SETTINGS
-        : cargoWatches([now, was]);
+        : kind === 'pnpm-workspace'
+          ? PNPM_WORKSPACE
+          : cargoWatches([now, was]);
   return watchedItems(path, was, now, watches);
+}
+
+/** Skills, commands and agents: markdown whose front matter Claude Code acts on. */
+function isClaudeMarkdown(path: string): boolean {
+  return /(^|\/)\.claude\/(agents|commands|skills)\/.+\.md$/.test(foldPath(path));
+}
+
+function allowedTools(state: FileState | undefined): string[] | undefined {
+  if (state === undefined) return [];
+  const text = decodeText(state.content);
+  if (text === undefined) return undefined;
+  const fm = readFrontMatter(text);
+  if (!fm.ok) return undefined;
+  if (!Object.hasOwn(fm.data, 'allowed-tools')) return [];
+  return allowedToolsEntries(fm.data['allowed-tools']);
+}
+
+/**
+ * `allowed-tools` in a skill or a command lets the agent use those tools without asking while it is
+ * active, and the agent may load a skill on its own: each new entry is an allow rule, like one in
+ * `permissions.allow`. Front matter that cannot be read is shown whole.
+ */
+function frontMatterItems(
+  path: string,
+  before: FileState | undefined,
+  after: FileState,
+): ExecItem[] {
+  const now = allowedTools(after);
+  if (now === undefined) return [fileItem(path, after, 'allow-rule')];
+  const was = new Set(allowedTools(before) ?? []);
+  return [...new Set(now)]
+    .filter((entry) => !was.has(entry))
+    .map((entry) => valueItem('allow-rule', path, '/allowed-tools', entry, true));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -501,6 +615,7 @@ export function changeItems(change: FileChange): ExecItem[] {
   }
   const structured = structuredKind(path);
   if (structured !== undefined) out.push(...structuredItems(structured, path, before, after));
+  if (isClaudeMarkdown(path)) out.push(...frontMatterItems(path, before, after));
   return out;
 }
 
@@ -572,6 +687,61 @@ export interface CollectInput {
   commands?: readonly CommandInput[];
   /** The harness's `why` for an item, from its `permissions.json`. */
   explain?: (item: ExecItem) => string | undefined;
+  /**
+   * Tool settings the plan leaves as they are, with their content: a script their hooks or allow
+   * rules name is executable too, so a new version of it is asked for even when no hook changed.
+   */
+  settings?: readonly { path: string; content: Uint8Array }[];
+}
+
+/** Where a command in a settings file or in a skill is run from: the directory holding `.claude`. */
+function claudeRoot(path: string): string {
+  const p = foldPath(path);
+  const at = p.startsWith('.claude/') ? 0 : p.indexOf('/.claude/');
+  return at <= 0 ? '.' : path.slice(0, at);
+}
+
+/** Text of what a tool runs on its own (hooks, helpers) or lets the agent run (allow rules). */
+function runnerText(path: string, state: FileState): string | undefined {
+  if (isToolSettingsFile(path)) {
+    const document = readDocument(path, state);
+    if (document === undefined) return undefined;
+    const pointers = TOOL_SETTINGS.map((watch) => watch.pointer);
+    return canonicalJson(pointers.map((pointer) => at(document, pointer) ?? null));
+  }
+  if (isClaudeMarkdown(path)) return canonicalJson(allowedTools(state) ?? []);
+  return undefined;
+}
+
+/**
+ * Whether a file is named by a hook command, a helper or an allow rule, by its path from the
+ * repository or from the directory the command runs in. A plain text script that a hook runs with
+ * `sh scripts/check.sh` has no `#!` and no executable bit, and still runs on its own.
+ */
+function namedByRunners(
+  changes: readonly FileChange[],
+  settings: readonly { path: string; content: Uint8Array }[],
+): (path: string) => boolean {
+  const runners: { root: string; text: string }[] = [];
+  const add = (path: string, state: FileState): void => {
+    const text = runnerText(path, state);
+    if (text !== undefined) runners.push({ root: claudeRoot(path), text });
+  };
+  const changed = new Set<string>();
+  for (const change of changes) {
+    if (change.after === undefined) continue;
+    changed.add(change.path);
+    add(change.path, change.after);
+  }
+  for (const file of settings) {
+    if (!changed.has(file.path)) add(file.path, { content: file.content, executable: false });
+  }
+  return (path) =>
+    runners.some(({ root, text }) => {
+      if (text.includes(path)) return true;
+      const relative = root === '.' ? path : posix.relative(root, path);
+      return relative !== '' && !relative.startsWith('../') && text.includes(relative);
+    });
 }
 
 /** One change per path: the state before the first change and after the last. */
@@ -602,8 +772,17 @@ export function collectItems(input: CollectInput): ExecItem[] {
     }
     byId.set(item.id, item);
   };
-  for (const change of foldChanges(input.changes))
-    for (const item of changeItems(change)) add(item);
+  const changes = foldChanges(input.changes);
+  for (const change of changes) for (const item of changeItems(change)) add(item);
+  const named = namedByRunners(changes, input.settings ?? []);
+  for (const { path, before, after } of changes) {
+    if (after === undefined || byId.has(`file:${path}`)) continue;
+    const same =
+      before !== undefined &&
+      before.executable === after.executable &&
+      bytesEqual(before.content, after.content);
+    if (!same && named(path)) add(fileItem(path, after, 'hook-script'));
+  }
   for (const command of input.commands ?? []) add(commandItem(command));
   const items = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   linkHooks(items);
@@ -615,23 +794,71 @@ export function collectItems(input: CollectInput): ExecItem[] {
   return items;
 }
 
-/** What a plan writes that the engine never writes in v1 (docs/plan.md, section 5). */
+function frontMatterOf(state: FileState | undefined): Record<string, unknown> | undefined {
+  if (state === undefined) return {};
+  const text = decodeText(state.content);
+  if (text === undefined) return undefined;
+  const fm = readFrontMatter(text);
+  return fm.ok ? fm.data : undefined;
+}
+
+/**
+ * What a plan writes that the engine never writes in v1 (docs/plan.md, section 5, and the wider
+ * list the adapters refuse): `.mcp.json`, plugins, the refused settings keys and the front matter
+ * that gives an agent hooks or servers. Only what the plan adds or changes counts: a key the team
+ * already had is left alone. A settings file or front matter that cannot be read is refused, since
+ * what it holds cannot be ruled out, and Claude Code may read it differently.
+ */
 export function forbiddenWrites(changes: readonly FileChange[]): string[] {
   const out: string[] = [];
   for (const { path, before, after } of changes) {
     if (after === undefined) continue;
+    if (
+      before !== undefined &&
+      before.executable === after.executable &&
+      bytesEqual(before.content, after.content)
+    ) {
+      continue;
+    }
     if (isForbiddenPath(path)) {
       out.push(`${path}: MCP servers are left out of v1, so the engine never writes this file.`);
       continue;
     }
-    if (!isToolSettingsFile(path)) continue;
-    const now = readDocument(path, after);
-    if (now === undefined) continue;
-    const was = readDocument(path, before) ?? {};
-    for (const pointer of FORBIDDEN_SETTINGS_POINTERS) {
-      const value = at(now, pointer);
-      if (value !== undefined && !valuesEqual(value, at(was, pointer))) {
-        out.push(`${path} ${pointer}: a settings key the engine never writes in v1.`);
+    if (foldPath(path).split('/').includes('.claude-plugin')) {
+      out.push(
+        `${path}: plugins are left out of v1, so the engine never writes into .claude-plugin.`,
+      );
+      continue;
+    }
+    if (isToolSettingsFile(path)) {
+      const now = readDocument(path, after);
+      if (now === undefined) {
+        out.push(
+          `${path}: the settings would not be readable, so the keys the engine never writes cannot be ruled out.`,
+        );
+        continue;
+      }
+      const was = readDocument(path, before) ?? {};
+      for (const pointer of REFUSED_SETTINGS_POINTERS) {
+        const value = at(now, pointer);
+        if (value !== undefined && !valuesEqual(value, at(was, pointer))) {
+          out.push(`${path} ${pointer}: a settings key the engine never writes in v1.`);
+        }
+      }
+    }
+    if (isClaudeMarkdown(path)) {
+      const now = frontMatterOf(after);
+      if (now === undefined) {
+        out.push(
+          `${path}: its front matter would not be readable, so hooks and servers in it cannot be ruled out.`,
+        );
+        continue;
+      }
+      const was = frontMatterOf(before) ?? {};
+      for (const key of FORBIDDEN_FRONT_MATTER) {
+        if (Object.hasOwn(now, key) && !valuesEqual(now[key], was[key])) {
+          out.push(`${path} "${key}": front matter the engine never writes in v1.`);
+        }
       }
     }
   }

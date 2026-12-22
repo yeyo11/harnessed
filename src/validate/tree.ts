@@ -1,3 +1,4 @@
+import { fileSystemAliasReason } from '../format/executables.js';
 import type { Part } from '../format/types.js';
 import { type Context, fileEntries, intentOf, PARTS, partsInScope, sourcePath } from './context.js';
 
@@ -9,8 +10,10 @@ export function unsafePathReason(path: string): string | undefined {
   if (segments.some((s) => s === '' || s === '.')) return 'has an empty or "." segment';
   if (segments.includes('..')) return 'leaves its root with ".."';
   if (segments.some((s) => s.toLowerCase() === '.git')) return 'writes into .git';
-  if (segments[0] === '.harnessed') return 'writes into .harnessed/, which the engine reserves';
-  return undefined;
+  if (segments[0]?.toLowerCase() === '.harnessed') {
+    return 'writes into .harnessed/, which the engine reserves';
+  }
+  return fileSystemAliasReason(path);
 }
 
 const TOP_LEVEL_FILES = new Set(['harness.json', 'permissions.json', 'README.md']);

@@ -71,6 +71,17 @@ describe('commands', () => {
     expect(isShell(['node', 'x.js'])).toBe(false);
   });
 
+  it('recognizes a shell behind a wrapper, a Windows extension or another case', () => {
+    expect(isShell(['env', 'sh', '-c', 'x'])).toBe(true);
+    expect(isShell(['/usr/bin/env', 'FOO=1', 'bash', '-c', 'x'])).toBe(true);
+    expect(isShell(['timeout', '10', 'sh', '-c', 'x'])).toBe(true);
+    expect(isShell(['nice', '-n', '5', '/bin/zsh', '-c', 'x'])).toBe(true);
+    expect(isShell(['busybox', 'sh', '-c', 'x'])).toBe(true);
+    expect(isShell(['C:\\Windows\\System32\\CMD.EXE', '/c', 'x'])).toBe(true);
+    expect(isShell(['bash.exe', '-c', 'x'])).toBe(true);
+    expect(isShell(['env', 'NODE_ENV=test', 'node', 'x.js'])).toBe(false);
+  });
+
   it('checks action pins', () => {
     expect(actionPinProblem(`actions/checkout@${'a'.repeat(40)}`)).toBeUndefined();
     expect(actionPinProblem('./local-action')).toBeUndefined();

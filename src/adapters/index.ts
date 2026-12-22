@@ -116,6 +116,12 @@ export function renderAdapters(
       seen.set(key, write.from);
     }
   }
-  out.issues.push(...forbiddenWriteIssues(out.writes.map((w) => w.claim)));
+  // The adapters check `allowed-tools` themselves, naming the intent item; once is enough.
+  out.issues.push(
+    ...forbiddenWriteIssues(
+      out.writes.map((w) => w.claim),
+      { allowedTools: false },
+    ),
+  );
   return out;
 }

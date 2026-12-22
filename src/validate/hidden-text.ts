@@ -4,7 +4,7 @@
  * text file, rendered output and answer.
  */
 
-export type HiddenKind = 'zero-width' | 'bidi-control' | 'tag' | 'format';
+export type HiddenKind = 'zero-width' | 'bidi-control' | 'tag' | 'variation-selector' | 'format';
 
 export interface HiddenChar {
   /** UTF-16 offset in the text. */
@@ -17,12 +17,20 @@ export interface HiddenChar {
   kind: HiddenKind;
 }
 
-// The listed ranges are named on their own because some of their code points are unassigned, so not
-// in category Cf (U+E0000 and most tag characters), and must still be refused.
-const CANDIDATE = /[​-‏⁠-⁤﻿‪-‮⁦-⁩\u{E0000}-\u{E007F}\p{Cf}]/gu;
+// Written as escapes: the ranges of a check for invisible characters must be visible to whoever
+// reviews it. The listed ranges are named on their own because some of their code points are
+// unassigned, so not in category Cf (U+E0000 and most tag characters), and must still be refused.
+// Default_Ignorable_Code_Point adds what renders as nothing without being Cf: variation selectors
+// (U+FE00–U+FE0F, U+E0100–U+E01EF, which GlassWorm-style payloads are encoded in), Hangul fillers
+// (U+115F, U+1160, U+3164, U+FFA0), the combining grapheme joiner (U+034F) and the like.
+const CANDIDATE =
+  /[\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 const EMOJI = /\p{Extended_Pictographic}/u;
 const EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+/** Characters that have an emoji or a text presentation, chosen by U+FE0F or U+FE0E after them. */
+const EMOJI_BASE = /\p{Emoji}/u;
 const ZWJ = 0x200d;
+const VARIATION_SELECTOR_15 = 0xfe0e;
 const VARIATION_SELECTOR_16 = 0xfe0f;
 
 function kindOf(cp: number): HiddenKind {
@@ -31,7 +39,20 @@ function kindOf(cp: number): HiddenKind {
   }
   if ((cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)) return 'bidi-control';
   if (cp >= 0xe0000 && cp <= 0xe007f) return 'tag';
+  if ((cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) {
+    return 'variation-selector';
+  }
   return 'format';
+}
+
+/**
+ * U+FE0E and U+FE0F pick the text or emoji look of the character just before them (`\u26A0\uFE0F`, `1\uFE0F\u20E3`).
+ * Only one is allowed, right after such a character: a run of selectors is a payload, not a look.
+ */
+function isPresentationSelector(text: string, index: number, cp: number): boolean {
+  if (cp !== VARIATION_SELECTOR_15 && cp !== VARIATION_SELECTOR_16) return false;
+  const before = codePointBefore(text, index);
+  return before !== undefined && EMOJI_BASE.test(before);
 }
 
 function codePointBefore(text: string, index: number): string | undefined {
@@ -71,7 +92,9 @@ export function findHiddenText(text: string, limit = Number.POSITIVE_INFINITY): 
   while (match !== null && found.length < limit) {
     const index = match.index;
     const cp = text.codePointAt(index) ?? 0;
-    if (!(cp === ZWJ && isEmojiJoiner(text, index))) {
+    const allowed =
+      (cp === ZWJ && isEmojiJoiner(text, index)) || isPresentationSelector(text, index, cp);
+    if (!allowed) {
       for (
         let nl = text.indexOf('\n', counted);
         nl !== -1 && nl < index;
@@ -93,6 +116,7 @@ const KIND_NAMES: Readonly<Record<HiddenKind, string>> = {
   'zero-width': 'a zero-width character',
   'bidi-control': 'a bidirectional control character',
   tag: 'a Unicode tag character',
+  'variation-selector': 'a variation selector that changes nothing visible',
   format: 'an invisible format character',
 };
 

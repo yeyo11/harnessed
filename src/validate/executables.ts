@@ -1,10 +1,10 @@
 import {
   type ExecutableFileKind,
   executableFileKind,
-  FORBIDDEN_SETTINGS_POINTERS,
   isForbiddenPath,
   isToolSettingsFile,
   pointerWithin,
+  REFUSED_SETTINGS_POINTERS,
 } from '../format/executables.js';
 import type { Ecosystem, FileEntry, Part } from '../format/types.js';
 import { checkWorkflow } from './ci.js';
@@ -221,7 +221,7 @@ export function checkExecutables(ctx: Context): void {
         if (isToolSettingsFile(entry.path)) {
           const written = writtenValues(ctx, part, entry, from);
           if (written === undefined) continue;
-          for (const forbidden of FORBIDDEN_SETTINGS_POINTERS) {
+          for (const forbidden of REFUSED_SETTINGS_POINTERS) {
             if (reach(written, forbidden).length > 0) {
               issues.error(
                 'forbidden-setting',

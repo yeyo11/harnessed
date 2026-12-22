@@ -6,34 +6,21 @@
 
 import { type ParseError, parse as parseJsonc } from 'jsonc-parser';
 import {
-  FORBIDDEN_SETTINGS_POINTERS,
+  foldPath,
   isForbiddenPath,
   isToolSettingsFile,
   pointerWithin,
+  REFUSED_SETTINGS_POINTERS,
 } from '../format/executables.js';
 import type { Claim } from '../modes/claims.js';
 import { claimFile } from '../modes/claims.js';
 import { resolvePointer } from '../validate/modes.js';
 import { FORBIDDEN_FRONT_MATTER } from './claude-code.js';
 import { readFrontMatter } from './front-matter.js';
+import { allowedToolProblem, allowedToolsEntries } from './permissions.js';
 import type { AdapterIssue } from './types.js';
 
-/**
- * Settings keys that make Claude Code run a command of the repository's choosing, or reach outside
- * it, beyond those section 5 names: they are refused for the same reason `apiKeyHelper` is.
- */
-export const COMMAND_SETTINGS_POINTERS: readonly string[] = [
-  '/awsAuthRefresh',
-  '/awsCredentialExport',
-  '/otelHeadersHelper',
-  '/statusLine',
-  '/permissions/additionalDirectories',
-];
-
-export const REFUSED_SETTINGS_POINTERS: readonly string[] = [
-  ...FORBIDDEN_SETTINGS_POINTERS,
-  ...COMMAND_SETTINGS_POINTERS,
-];
+export { COMMAND_SETTINGS_POINTERS, REFUSED_SETTINGS_POINTERS } from '../format/executables.js';
 
 const decoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -63,7 +50,10 @@ function isClaudeMarkdown(path: string): boolean {
   return /(^|\/)\.claude\/(agents|commands|skills)\/.+\.md$/i.test(path);
 }
 
-export function forbiddenWriteIssues(claims: readonly Claim[]): AdapterIssue[] {
+export function forbiddenWriteIssues(
+  claims: readonly Claim[],
+  options: { allowedTools?: boolean } = {},
+): AdapterIssue[] {
   const issues: AdapterIssue[] = [];
   for (const claim of claims) {
     const file = claimFile(claim);
@@ -76,7 +66,7 @@ export function forbiddenWriteIssues(claims: readonly Claim[]): AdapterIssue[] {
           message: `${path}: MCP servers are left out of v1; the engine never writes this file.`,
         });
       }
-      if (path.split('/').includes('.claude-plugin')) {
+      if (foldPath(path).split('/').includes('.claude-plugin')) {
         issues.push({
           code: 'forbidden-path',
           item: path,
@@ -132,6 +122,18 @@ export function forbiddenWriteIssues(claims: readonly Claim[]): AdapterIssue[] {
             item: file,
             message: `${file}: ${keys.map((k) => `"${k}"`).join(', ')} in front matter would run or reach things outside the permissions manifest; the engine never writes it.`,
           });
+        }
+        // `allowed-tools` lets the agent use those tools without asking while the skill or
+        // command is active: the adapter checks its own, and a `files/` entry gets the same rule.
+        if (options.allowedTools !== false && Object.hasOwn(fm.data, 'allowed-tools')) {
+          const entries = allowedToolsEntries(fm.data['allowed-tools']);
+          const problems =
+            entries === undefined
+              ? ['"allowed-tools" must be a string or a list of strings.']
+              : entries.flatMap((entry) => allowedToolProblem(entry) ?? []);
+          for (const problem of problems) {
+            issues.push({ code: 'unsafe-allow', item: file, message: `${file}: ${problem}` });
+          }
         }
       }
     }

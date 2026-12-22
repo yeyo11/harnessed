@@ -1111,6 +1111,46 @@ No new dependency: `yaml` writes agent front matter, `jsonc-parser` reads settin
   package-relative, and that several sections importing `@AGENTS.md` load it once. Validate does not
   yet check the front matter rules nor the wider settings list; SEC should review both.
 
+#### What SEC settled (2026-12-22)
+
+The review is [security-review-1.md](security-review-1.md): twelve findings, each fixed with a test.
+No new dependency. What changes the design above:
+
+- **E4, E5 and E6 are joined.** The plan's executable items are E5's, read from the plan's real
+  writes and the scripts' argvs (ids such as `package-script:package.json#/scripts/lint`); the
+  operation calls `guardWrites` right before writing, recomputing them from `consentInput`, never
+  from `plan.items`; `forbiddenWrites` stops the plan early. Consent no longer reads the lock (E4's
+  "the lock already accepted this hash"): only what changes is asked for, by construction. The
+  lock's `exec` still records the executable claims, for `status`. E6's adapters are registered and
+  are the default of `PlanOptions.adapters` (the intent was silently dropped before); an adapter
+  issue refuses the application. `forbiddenWriteIssues` runs over every claim of an application,
+  `files/` included. `spawnExec` is E5's `nodeExec`; every script passes `checkCommand` first. Not
+  joined yet: E5's `dropRefused` (a refused item still stops the whole operation, E4's departure)
+  and the lockfile refresh after writing.
+- **Section 6.2 grows.** Executable besides the plan's list: a file a hook, a settings helper, an
+  allow rule or a skill's `allowed-tools` names (`sh scripts/check.sh`), each new `allowed-tools`
+  entry of `.claude/{skills,commands,agents}` markdown (an `allow-rule`), and `tool-config` files
+  that make a tool run code on its own (`.yarnrc.yml`, `.npmrc`, `.pnpmfile.cjs`, `bunfig.toml`,
+  `.cargo/config.toml`, `rust-toolchain.toml`, `.yarn/{plugins,releases,sdks}/`,
+  `.vscode/tasks.json`, `.devcontainer/`, `.envrc`, `mise.toml`), plus `pnpm-workspace.yaml`'s
+  build and resolution settings.
+- **Section 5's refused keys grow** to one list in `src/format/executables.ts`
+  (`REFUSED_SETTINGS_POINTERS`), used by validate, consent and the adapters: E6's five plus
+  `gcpAuthRefresh`, `fileSuggestion`, `subagentStatusLine`, `proxyAuthHelper`, `processWrapper`,
+  `policyHelper` (commands in the settings schema of Claude Code 2.1.327). A settings file or front
+  matter the engine cannot read is refused, not shown as one item.
+- **Paths are compared without case** (macOS and Windows open `.Claude/settings.json` as
+  `.claude/settings.json`), and the engine refuses, at validate and on every read and write: `.git`
+  at any depth in any case, a trailing dot or space, `:`, a backslash, `~<digit>` short names,
+  control and hidden characters.
+- **Section 6.4 grows** to every default-ignorable code point (variation selectors, Hangul fillers,
+  the combining grapheme joiner), with one U+FE0E or U+FE0F allowed right after a character that has
+  an emoji presentation; escapes are scanned after parsing in JSON with comments, TOML and markdown
+  front matter too.
+- **What scripts write.** Before the commit, changes beyond the plan are read: a refused write stops
+  the commit, other executable content is listed in `OperationResult.unreviewed`, the commit message
+  and the CLI's output. Not checked with `--here`.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 

@@ -7,6 +7,15 @@
  */
 
 import { posix } from 'node:path';
+import { planHash as consentPlanHash } from '../consent/consent.js';
+import {
+  type CollectInput,
+  type CommandInput,
+  collectItems,
+  type ExecItem,
+  forbiddenWrites,
+  ItemsError,
+} from '../consent/items.js';
 import { detectedFacts } from '../detect/detect.js';
 import type { HarnessManifest, PackageManager, ParamSpec, Part } from '../format/types.js';
 import { hashValue, type Sha256, sha256 } from '../lock/hash.js';
@@ -23,7 +32,7 @@ import {
 } from '../lock/lock.js';
 import { LOCK_FILE, type LockApplication, type Lockfile, type ParamValue } from '../lock/types.js';
 import type { MergeOptions } from '../merge/merge-file.js';
-import { type Claim, claimId } from '../modes/claims.js';
+import { type Claim, claimFile, claimId } from '../modes/claims.js';
 import { parseStructured } from '../modes/editors/structured.js';
 import { decodeText, encodeText } from '../modes/editors/text.js';
 import {
@@ -49,6 +58,7 @@ import { RENDERER_VERSION } from '../render/template.js';
 import { resolvePointer } from '../validate/modes.js';
 import { fsReader, pathToRoot, type RepoReader } from '../workspace/reader.js';
 import { detectWorkspace, type Workspace, type WorkspaceTarget } from '../workspace/workspace.js';
+import { DEFAULT_ADAPTERS } from './adapters.js';
 import {
   buildPart,
   checkOwnClaims,
@@ -61,7 +71,7 @@ import {
 } from './claims.js';
 import { checkConflicts, compositionOrder, requiresClosure } from './compose.js';
 import { diskReader, Overlay } from './files.js';
-import { claimItems, commandHash, type ExecutableItem, planHash, withConsent } from './items.js';
+import { claimItems, commandHash, type ExecutableItem } from './items.js';
 import { type Adapter, type HarnessProvider, type LoadedHarness, OperationError } from './types.js';
 
 export interface ApplyRequest {
@@ -103,6 +113,7 @@ export interface PlanOptions {
   /** The tree to read: a temporary worktree at `HEAD`, or the person's directory with `--here`. */
   dir: string;
   provider: HarnessProvider;
+  /** The adapters the intent goes through; the shipped ones (`agents-md`, `claude-code`) by default. */
   adapters?: readonly Adapter[];
   /** The package manager, when the repository does not say (a project `new` just created). */
   pm?: PackageManager;
@@ -151,9 +162,15 @@ export interface OperationPlan {
   conflicts: (Conflict & { harness: string })[];
   stops: { harness: string; part: Part; target: string; stop: PlanStop }[];
   warnings: string[];
+  /** Every executable item the writes and the scripts hold, each needing its accepted hash. */
   items: ExecutableItem[];
   /** Run after the files are written, in order, each with consent. */
   scripts: PlannedScript[];
+  /**
+   * What the gate before writing reads again: the writes, the scripts' argvs and the settings the
+   * plan leaves alone. Executing recomputes the items from it and never trusts `items`.
+   */
+  consentInput: CollectInput;
   lock: { before: string | undefined; after: string };
   planHash: Sha256;
 }
@@ -490,8 +507,7 @@ function scriptsFor(
   loaded: LoadedHarness,
   when: 'apply' | 'update' | 'remove',
   steps: readonly Pending[],
-  accepted: readonly LockApplication[],
-): { scripts: PlannedScript[]; items: ExecutableItem[] } {
+): { scripts: PlannedScript[]; commands: CommandInput[] } {
   const id = loaded.manifest.id;
   const own = steps.filter((s) => s.loaded.manifest.id === id);
   const packageStep = own.find((s) => s.part === 'package');
@@ -509,20 +525,59 @@ function scriptsFor(
       hash: commandHash(entry.command),
     });
   }
-  const items = withConsent(
-    scripts.map((script) => ({
+  const commands = scripts.map(
+    (script): CommandInput => ({
+      kind: 'script',
       id: script.id,
-      kind: 'script' as const,
-      harness: id,
-      content: script.command.join(' '),
-      hash: script.hash,
-      ...(whyOf(loaded, script.id) === undefined
-        ? {}
-        : { why: whyOf(loaded, script.id) as string }),
-    })),
-    accepted.flatMap((app) => app.exec),
+      argv: script.command,
+      why: whyOf(loaded, script.id),
+    }),
   );
-  return { scripts, items };
+  return { scripts, commands };
+}
+
+/**
+ * Tool settings the plan leaves as they are, read as the plan leaves them: the root's and each
+ * target's. Consent reads their hooks and allow rules, so a script they name is asked for when it
+ * changes, even when no hook does.
+ */
+async function untouchedSettings(
+  repo: Repo,
+  overlay: Overlay,
+  changes: readonly FileChange[],
+): Promise<{ path: string; content: Uint8Array }[]> {
+  const changed = new Set(changes.map((c) => c.path));
+  const out: { path: string; content: Uint8Array }[] = [];
+  const dirs = new Set(['.', ...repo.workspace.targets.map((t) => t.path)]);
+  for (const dir of dirs) {
+    for (const name of ['settings.json', 'settings.local.json']) {
+      const path = dir === '.' ? `.claude/${name}` : `${dir}/.claude/${name}`;
+      if (changed.has(path)) continue;
+      try {
+        const state = await overlay.read(path);
+        if (state !== undefined) out.push({ path, content: state.content });
+      } catch (error) {
+        // A settings path the engine refuses to read (a link) cannot name a script it writes.
+        if (!(error instanceof OperationError)) throw error;
+      }
+    }
+  }
+  return out;
+}
+
+/** The harnesses whose claims write a file: who an item comes from, as the plan shows it. */
+function harnessesOf(pending: readonly Pending[], item: ExecItem): string {
+  if (item.source.type === 'command') return '';
+  const path = item.source.path;
+  const ids = pending
+    .filter((step) =>
+      step.built.claims.some(
+        (claim) =>
+          claimFile(claim) === path || (claim.mode === 'extends' && claim.basePath === path),
+      ),
+    )
+    .map((step) => step.loaded.manifest.id);
+  return [...new Set(ids)].join(', ');
 }
 
 function whyOf(loaded: LoadedHarness, scriptId: string): string | undefined {
@@ -577,7 +632,11 @@ async function planStep(
   }
 }
 
-function recordOf(step: Pending, plan: ApplicationPlan, items: ExecutableItem[]): LockApplication {
+function recordOf(
+  step: Pending,
+  plan: ApplicationPlan,
+  items: readonly Pick<ExecutableItem, 'id' | 'hash'>[],
+): LockApplication {
   const record = plan.record as NonNullable<ApplicationPlan['record']>;
   const keptOverridden = (step.previous?.dropped ?? []).filter((d) => d.reason === 'overridden');
   const overridden = [...step.overridden].map(([claim, by]) => ({
@@ -610,7 +669,7 @@ async function pendingSteps(
   repo: Repo,
   options: PlanOptions,
 ): Promise<{ pending: Pending[]; subject: string; slug: string; warnings: string[] }> {
-  const adapters = options.adapters ?? [];
+  const adapters = options.adapters ?? DEFAULT_ADAPTERS;
   const { provider } = options;
   const warnings: string[] = [];
   const name = (id: string) => id.slice(id.indexOf('/') + 1);
@@ -872,7 +931,6 @@ export async function planOperation(
 
   const used = new Set<string>();
   const steps: ApplicationStep[] = [];
-  const items: ExecutableItem[] = [];
   const scripts: PlannedScript[] = [];
   let next = lock.value;
   const scriptWhen = request.op;
@@ -904,17 +962,15 @@ export async function planOperation(
       if (step.part === 'package') next = removeRootUser(next, id, step.target.path).lock;
       continue;
     }
+    // The lock's `exec` lists the executable claims the application holds, so `status` can tell
+    // when one was edited by hand. What the person is asked for is computed below, from the writes.
     const skipped = new Set((plan.record?.dropped ?? []).map((d) => d.claim));
-    const stepItems = withConsent(
-      claimItems(
-        id,
-        step.built.claims.filter((c) => !skipped.has(claimId(c))),
-      ),
-      step.previous?.exec,
+    const held = claimItems(
+      id,
+      step.built.claims.filter((c) => !skipped.has(claimId(c))),
     );
-    items.push(...stepItems);
     if (plan.ok) {
-      next = putApplication(next, recordOf(step, plan, stepItems));
+      next = putApplication(next, recordOf(step, plan, held));
       // A package application of a harness with a root part is one more user of that part.
       const hasRoot = step.loaded.manifest.scope !== 'package';
       if (step.part === 'package' && hasRoot && step.action === 'apply')
@@ -923,19 +979,14 @@ export async function planOperation(
   }
 
   const seen = new Set<string>();
+  const commands: CommandInput[] = [];
   for (const step of pending) {
     const id = step.loaded.manifest.id;
     if (seen.has(id)) continue;
     seen.add(id);
-    const accepted = repo.lock.applications.filter((a) => a.harness === id);
-    const found = scriptsFor(
-      step.loaded,
-      scriptWhen,
-      pending,
-      request.op === 'update' ? accepted : [],
-    );
+    const found = scriptsFor(step.loaded, scriptWhen, pending);
     scripts.push(...found.scripts);
-    items.push(...found.items);
+    commands.push(...found.commands);
   }
 
   for (const key of options.resolutions?.keys() ?? []) {
@@ -951,6 +1002,42 @@ export async function planOperation(
   }
   const changes = overlay.changes();
   const writes = ok ? changes : [];
+  // What runs is read from what would really be written (a merge, a resolution the person typed,
+  // an adapter's output alike), not from what the harness says it writes: E5's items.
+  const forbidden = forbiddenWrites(changes);
+  if (forbidden.length > 0) {
+    throw new OperationError(
+      ['This would write what the engine never writes:', ...forbidden.map((f) => `  ${f}`)].join(
+        '\n',
+      ),
+    );
+  }
+  const consentInput: CollectInput = {
+    changes: writes,
+    commands,
+    settings: await untouchedSettings(repo, overlay, changes),
+  };
+  let execItems: ExecItem[];
+  try {
+    execItems = collectItems({ ...consentInput, changes });
+  } catch (error) {
+    if (error instanceof ItemsError) throw new OperationError(error.message);
+    throw error;
+  }
+  const items = execItems.map(
+    (item): ExecutableItem => ({
+      id: item.id,
+      kind: item.kind,
+      harness:
+        item.source.type === 'command'
+          ? (scripts.find((s) => s.id === item.id)?.harness ?? '')
+          : harnessesOf(pending, item),
+      content: item.content,
+      hash: item.hash,
+      ...(item.why === undefined ? {} : { why: item.why }),
+      needsConsent: true,
+    }),
+  );
   const tag = <T extends object>(harness: string, list: T[]) =>
     list.map((entry) => ({ ...entry, harness }));
   const plan: OperationPlan = {
@@ -972,8 +1059,13 @@ export async function planOperation(
     warnings: [...warnings, ...steps.flatMap((s) => s.warnings)],
     items,
     scripts,
+    consentInput,
     lock: { before: repo.lockText, after: ok ? after : (repo.lockText ?? '') },
-    planHash: planHash(request.op, writes, items),
+    planHash: consentPlanHash({
+      items: execItems,
+      changes: writes,
+      context: { op: request.op, subject },
+    }),
   };
   return plan;
 }
@@ -991,6 +1083,6 @@ export async function renderApplied(
     app.part,
     targetAt(repo, app.target),
     app.params,
-    options.adapters ?? [],
+    options.adapters ?? DEFAULT_ADAPTERS,
   ).claims;
 }
