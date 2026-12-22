@@ -333,10 +333,16 @@ are removed by the `remove` rules. The lock entry is replaced only when the whol
   harness's `create` entry there, then applies the harness with `--here`, then `git init` and a first
   commit if the `create` step made no repository. `harnessed init <harness>` does the same in the
   current empty directory.
-- `create` is `{ command: ["pnpm", "create", "@tanstack/start@1.x.y", "{{h:project.name}}", …],
+- `create` is `{ command: ["pnpm", "dlx", "@tanstack/cli@0.73.3", "create", "{{h:project.name}}", …],
   network: true }`: an argv (no shell), a **pinned** version (the library refuses `@latest` and
-  ranges), non-interactive flags (spike S4 finds them per stack), and the files it is expected to
-  produce (`expects: ["package.json"]`), checked after it runs. It is always an executable item.
+  ranges), non-interactive flags (spike S4 found them per stack: `docs/spikes/s4-starters.md`), and the
+  files it is expected to produce (`expects: ["package.json"]`), checked after it runs. It is always
+  an executable item. Spike S4 findings that change the design: npm CLIs run as `pnpm dlx <pkg>@<exact>`
+  (not `pnpm create`); `cargo new` and `go mod init` have no version to pin, so their `create` carries a
+  requirement on the tool instead; the pnpm monorepo has no CLI and is not a starter (its files are
+  seeded); `create` must not install (`--no-install`, `--skip-install`, `--no-immediate`) so the
+  engine's install step makes the one lockfile; and the CLI's own files (`AGENTS.md` from Nest,
+  `pnpm-workspace.yaml` from TanStack) merge with the harness's, they are not overwritten.
 
 ## 5. Adapters
 
