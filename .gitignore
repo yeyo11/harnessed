@@ -3,3 +3,6 @@ dist/
 coverage/
 *.tsbuildinfo
 .DS_Store
+
+# Worktrees and local settings of the tools that build this repository
+.claude/
