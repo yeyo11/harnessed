@@ -132,7 +132,12 @@ Every written thing has one mode. The mode decides what apply, update, remove an
 `keys` is a fifth mode the owner's list implies: several harnesses share `package.json` and
 `.claude/settings.json`, and neither `section` (JSON has no comments) nor `extends` (neither file
 extends) covers them. It edits in place, keeping the file's other bytes, comments, order and
-indentation (spike S1 picks the format-preserving editor per format: JSON/JSONC, YAML, TOML).
+indentation (spike S1, `docs/spikes/s1-keys.md`, picked the editor per format). Runtime
+dependencies it adds, pinned exactly, each pure JavaScript with no dependencies of its own:
+`jsonc-parser` (JSON and JSONC: edits by text offsets, so nothing outside the edit moves),
+`yaml` (YAML: the `Document` API keeps comments, anchors and order; it collapses the spaces before a
+trailing comment and uses one indentation for the file), `@decimalturn/toml-patch` (TOML: patches
+only what differs, single keys included, so `keys` in TOML needs no whole-table limit).
 
 **Section markers** use the file's comment syntax and carry the harness, the section and nothing
 else (versions would make every update touch the marker lines):
@@ -677,7 +682,7 @@ commands (the evidence's recommendation), and eval cases where its gates decide 
 
 | Spike | Question | Model |
 | --- | --- | --- |
-| S1 | A format-preserving editor for JSON/JSONC, YAML and TOML that keeps comments and order on set and delete; if TOML has none good enough, `keys` in TOML is limited to whole tables the harness owns | sonnet |
+| S1 | A format-preserving editor for JSON/JSONC, YAML and TOML that keeps comments and order on set and delete; if TOML has none good enough, `keys` in TOML is limited to whole tables the harness owns | sonnet. **Done:** `jsonc-parser`, `yaml`, `@decimalturn/toml-patch`; no TOML limit needed; see `docs/spikes/s1-keys.md` |
 | S2 | On the current CLI: `CLAUDE.md` with `@AGENTS.md` loads `AGENTS.md`; a package's `CLAUDE.md`, `.claude/rules` and `.claude/skills` load on demand; project settings hooks are read only from the start directory; a package-guarded `PostToolUse` hook gets the edited path | sonnet |
 | S3 | Can `/doctor prompt-audit` run in `-p` and give a parseable result? | haiku |
 | S4 | Pinned, non-interactive starter commands for TanStack Start, `create-vite`, Nest CLI, `cargo new`, `go mod init`; their output files | sonnet |
