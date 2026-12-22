@@ -1,4 +1,5 @@
 import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { git, gitText } from '../git/git.js';
@@ -23,6 +24,11 @@ afterAll(cleanup);
 function io(cwd = process.cwd(), answers?: boolean[]): Io & { stdout: string; stderr: string } {
   const captured: Io & { stdout: string; stderr: string } = {
     cwd,
+    // Never the real user's libraries.
+    paths: {
+      configFile: join(tmpdir(), 'harnessed-none', 'libraries.json'),
+      cacheDir: join(tmpdir(), 'harnessed-none', 'cache'),
+    },
     stdout: '',
     stderr: '',
     out: (text: string) => {
@@ -124,15 +130,26 @@ describe('cli', () => {
     await publish(library, [demo('1.1.0', GUIDE_V2)]);
 
     const conflict = io(repo);
-    // The lock names the library, so update finds it without --library.
-    expect(await run(['update', 'public/demo', '--yes'], conflict)).toBe(1);
+    // The lock's library is not looked up on its own: a repository cannot name where to read from.
+    expect(await run(['update', 'public/demo', '--yes', '--library', library], conflict)).toBe(1);
     expect(conflict.stdout).toContain('docs/guide.md (content)');
     expect(conflict.stdout).toContain('--resolve docs/guide.md=ours|theirs|@<file>');
     expect(conflict.stderr).toContain('Nothing was written');
 
     const resolved = io(repo);
     expect(
-      await run(['update', 'public/demo', '--yes', '--resolve', 'docs/guide.md=theirs'], resolved),
+      await run(
+        [
+          'update',
+          'public/demo',
+          '--yes',
+          '--library',
+          library,
+          '--resolve',
+          'docs/guide.md=theirs',
+        ],
+        resolved,
+      ),
     ).toBe(0);
     expect(resolved.stdout).toContain('Created branch harnessed/update-demo-');
   });

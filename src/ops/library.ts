@@ -1,8 +1,9 @@
 /**
  * A harness provider over a library repository on this machine (docs/plan.md, section 8.1:
  * `harnesses/<name>/`, versions tagged `<name>@<version>`). It reads git objects, never a checkout,
- * so the pin is the commit and the harness directory's tree. Fetching, the index, the 7-day wait
- * and revocation are the libraries task's (E7); this is what the operations need without them.
+ * so the pin is the commit and the harness directory's tree. This is a library the person reads as
+ * it is (a directory given with `--library`, a test's): no index, no wait, no revocation. The
+ * libraries the person configures, with all three, are `src/library/`.
  */
 
 import { resolve as resolvePath } from 'node:path';
@@ -21,7 +22,7 @@ function nameOf(id: string): string {
   return id.slice(id.indexOf('/') + 1);
 }
 
-async function manifestAt(
+export async function manifestAt(
   repo: string,
   commit: string,
   path: string,
@@ -53,6 +54,66 @@ async function findHarness(
   return undefined;
 }
 
+/** One harness at `commit`, read from git objects and validated. */
+export async function loadAtCommit(
+  repo: string,
+  label: string,
+  commit: string,
+  id: string,
+  path?: string,
+): Promise<LoadedHarness> {
+  const found =
+    path === undefined
+      ? await findHarness(repo, commit, id)
+      : { path, manifest: await manifestAt(repo, commit, path) };
+  if (found === undefined || found.manifest === undefined || found.manifest.id !== id) {
+    throw new OperationError(`The library at ${label} has no harness "${id}".`);
+  }
+  const tree = await treeAt(repo, commit, found.path);
+  if (tree === undefined) throw new OperationError(`Cannot read ${found.path} in ${label}.`);
+  const source = await readTree(repo, tree);
+  const result = validateHarness(source);
+  if (!result.ok || result.manifest === undefined) {
+    const lines = result.errors.map((issue) => `  ${formatIssue(issue)}`).join('\n');
+    throw new OperationError(`${id} at ${commit.slice(0, 12)} does not validate:\n${lines}`);
+  }
+  return {
+    manifest: result.manifest,
+    source,
+    pin: { library: label, path: found.path, commit, tree },
+  };
+}
+
+/** The harness exactly as the lock pinned it, from the commit and tree it names. */
+export async function loadPinned(repo: string, label: string, pin: LockSource) {
+  const commit = await resolveCommit(repo, pin.commit);
+  if (commit !== pin.commit) {
+    throw new OperationError(
+      `The library at ${label} does not have commit ${pin.commit.slice(0, 12)}, which the lock pins.`,
+    );
+  }
+  const tree = await treeAt(repo, commit, pin.path);
+  if (tree !== pin.tree) {
+    throw new OperationError(
+      `${pin.path} at ${pin.commit.slice(0, 12)} is not the tree the lock pins (${pin.tree.slice(0, 12)}).`,
+    );
+  }
+  const source = await readTree(repo, tree);
+  const raw = source.get('harness.json');
+  const checked =
+    raw === undefined
+      ? undefined
+      : checkManifestSchema(JSON.parse(Buffer.from(raw.bytes).toString('utf8')));
+  // The pinned version is re-rendered as it was; a newer validator's opinion of it does not
+  // change what was applied, so only its manifest's shape is checked here.
+  if (checked === undefined || !checked.ok) {
+    throw new OperationError(
+      `${pin.path} at ${pin.commit.slice(0, 12)} has no readable harness.json.`,
+    );
+  }
+  return { manifest: checked.value, source, pin: { ...pin } };
+}
+
 export function gitLibrary(dir: string, label: string = resolvePath(dir)): HarnessProvider {
   const repo = resolvePath(dir);
   const head = async (): Promise<string> => {
@@ -63,25 +124,8 @@ export function gitLibrary(dir: string, label: string = resolvePath(dir)): Harne
     return commit;
   };
 
-  async function at(commit: string, id: string): Promise<LoadedHarness> {
-    const found = await findHarness(repo, commit, id);
-    if (found === undefined) {
-      throw new OperationError(`The library at ${label} has no harness "${id}".`);
-    }
-    const tree = await treeAt(repo, commit, found.path);
-    if (tree === undefined) throw new OperationError(`Cannot read ${found.path} in ${label}.`);
-    const source = await readTree(repo, tree);
-    const result = validateHarness(source);
-    if (!result.ok || result.manifest === undefined) {
-      const lines = result.errors.map((issue) => `  ${formatIssue(issue)}`).join('\n');
-      throw new OperationError(`${id} at ${commit.slice(0, 12)} does not validate:\n${lines}`);
-    }
-    return {
-      manifest: result.manifest,
-      source,
-      pin: { library: label, path: found.path, commit, tree },
-    };
-  }
+  const at = (commit: string, id: string): Promise<LoadedHarness> =>
+    loadAtCommit(repo, label, commit, id);
 
   async function versions(id: string): Promise<string[]> {
     const found = new Set<string>();
@@ -116,33 +160,6 @@ export function gitLibrary(dir: string, label: string = resolvePath(dir)): Harne
       return loaded;
     },
 
-    async load(pin: LockSource) {
-      const commit = await resolveCommit(repo, pin.commit);
-      if (commit !== pin.commit) {
-        throw new OperationError(
-          `The library at ${label} does not have commit ${pin.commit.slice(0, 12)}, which the lock pins.`,
-        );
-      }
-      const tree = await treeAt(repo, commit, pin.path);
-      if (tree !== pin.tree) {
-        throw new OperationError(
-          `${pin.path} at ${pin.commit.slice(0, 12)} is not the tree the lock pins (${pin.tree.slice(0, 12)}).`,
-        );
-      }
-      const source = await readTree(repo, tree);
-      const raw = source.get('harness.json');
-      const checked =
-        raw === undefined
-          ? undefined
-          : checkManifestSchema(JSON.parse(Buffer.from(raw.bytes).toString('utf8')));
-      // The pinned version is re-rendered as it was; a newer validator's opinion of it does not
-      // change what was applied, so only its manifest's shape is checked here.
-      if (checked === undefined || !checked.ok) {
-        throw new OperationError(
-          `${pin.path} at ${pin.commit.slice(0, 12)} has no readable harness.json.`,
-        );
-      }
-      return { manifest: checked.value, source, pin: { ...pin } };
-    },
+    load: (pin: LockSource) => loadPinned(repo, label, pin),
   };
 }

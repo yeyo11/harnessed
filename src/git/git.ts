@@ -29,6 +29,10 @@ export interface GitOptions {
   input?: Uint8Array | string;
   /** Exit codes that are not errors (for example 1 from `git diff --no-index`). */
   okCodes?: readonly number[];
+  /** Kills git after this long; for calls that wait on a network or a person's credential helper. */
+  timeoutMs?: number;
+  /** Variables added to git's environment (it still drops the repository-chosen `GIT_*` ones). */
+  env?: Readonly<Record<string, string>>;
 }
 
 /** Configuration given on every call: nothing in it may start a program the repository chose. */
@@ -72,7 +76,7 @@ export function git(args: readonly string[], options: GitOptions): Promise<GitRe
   return new Promise((resolve, reject) => {
     const child = spawn('git', [...SAFE_CONFIG, ...args], {
       cwd: options.cwd,
-      env: gitEnv(),
+      env: { ...gitEnv(), ...options.env },
       stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       shell: false,
     });
@@ -80,10 +84,24 @@ export function git(args: readonly string[], options: GitOptions): Promise<GitRe
     const err: Buffer[] = [];
     child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => err.push(chunk));
-    child.on('error', (error) =>
-      reject(new GitError(`could not run git: ${error.message}`, null, '')),
-    );
+    let timedOut = false;
+    const timer =
+      options.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGKILL');
+          }, options.timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new GitError(`could not run git: ${error.message}`, null, ''));
+    });
     child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new GitError(`git ${args[0] ?? ''} timed out`, null, ''));
+        return;
+      }
       const stderr = Buffer.concat(err).toString('utf8');
       const result = { code: code ?? -1, stdout: Buffer.concat(out), stderr };
       if (code === 0 || (code !== null && options.okCodes?.includes(code))) resolve(result);

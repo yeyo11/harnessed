@@ -26,6 +26,11 @@ const OPTIONS = {
   seeds: { type: 'boolean' },
   fetch: { type: 'boolean' },
   check: { type: 'boolean' },
+  offline: { type: 'boolean' },
+  'wait-days': { type: 'string' },
+  namespace: { type: 'string' },
+  name: { type: 'string' },
+  maintainer: { type: 'string', multiple: true },
   diff: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const;
@@ -46,6 +51,11 @@ export interface Parsed {
   seeds: boolean;
   fetch: boolean;
   check: boolean;
+  offline: boolean;
+  waitDays?: number;
+  namespace?: string;
+  name?: string;
+  maintainers: string[];
   diff: boolean;
   help: boolean;
 }
@@ -113,12 +123,23 @@ export function parseOptions(argv: readonly string[]): Parsed {
     seeds: v.seeds === true,
     fetch: v.fetch === true,
     check: v.check === true,
+    offline: v.offline === true,
+    maintainers: v.maintainer ?? [],
     diff: v.diff === true,
     help: v.help === true,
   };
   if (v.library !== undefined) parsed.library = v.library;
   if (v.target !== undefined) parsed.target = v.target;
   if (v.to !== undefined) parsed.to = v.to;
+  if (v.namespace !== undefined) parsed.namespace = v.namespace;
+  if (v.name !== undefined) parsed.name = v.name;
+  if (v['wait-days'] !== undefined) {
+    const days = Number(v['wait-days']);
+    if (!/^\d+$/.test(v['wait-days']) || days > 365) {
+      throw new UsageError('--wait-days takes a whole number of days from 0 to 365.');
+    }
+    parsed.waitDays = days;
+  }
   if (pm !== undefined) parsed.pm = pm as PackageManager;
   return parsed;
 }

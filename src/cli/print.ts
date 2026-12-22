@@ -140,6 +140,13 @@ export function formatStatus(report: StatusReport): string {
   const out: string[] = [];
   for (const app of report.applications) {
     out.push(`${app.harness} ${app.version}, ${app.part} part at ${app.target}`);
+    if (app.revoked !== undefined) {
+      const advisory = app.revoked.advisory === undefined ? '' : ` (${app.revoked.advisory})`;
+      out.push(
+        `  REVOKED: ${app.revoked.reason}${advisory}`,
+        '  Remove it, or update to a version that is not revoked.',
+      );
+    }
     const drift = app.claims.filter((c) => c.state !== 'ok' && c.state !== 'present');
     if (drift.length === 0) out.push('  up to date with what was applied');
     for (const claim of drift) {

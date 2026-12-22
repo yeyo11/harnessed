@@ -4,7 +4,7 @@
  * them as arguments, so each can be replaced, and tests can give their own.
  */
 
-import type { HarnessManifest, HarnessSource, Part } from '../format/types.js';
+import type { HarnessManifest, HarnessSource, Part, Revocation } from '../format/types.js';
 import type { LockSource } from '../lock/types.js';
 import type { RenderedIntent } from '../render/part.js';
 
@@ -22,6 +22,11 @@ export interface HarnessProvider {
   resolve(id: string, version?: string): Promise<LoadedHarness>;
   /** The harness exactly as the lock pinned it; refuses a tree that differs from the pin. */
   load(pin: LockSource): Promise<LoadedHarness>;
+  /**
+   * The revocation of the library's index that covers an applied version, if any. A provider with
+   * no index (a directory read as it is) has no such method.
+   */
+  revocation?(id: string, version: string, commit: string): Promise<Revocation | undefined>;
 }
 
 export interface AdapterContext {

@@ -1,9 +1,8 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { repositoryRoot } from '../git/repo.js';
-import { parseLock } from '../lock/lock.js';
-import { LOCK_FILE, type LockSource } from '../lock/types.js';
+import { defaultPaths, librariesProvider, type Paths, readConfig } from '../library/index.js';
 import { DEFAULT_ADAPTERS } from '../ops/adapters.js';
 import {
   type Consent,
@@ -20,6 +19,7 @@ import {
 import type { ExecutableItem } from '../ops/items.js';
 import { validateHarnessDir } from '../validate/index.js';
 import { formatIssue } from '../validate/issues.js';
+import { libraryCommand } from './library.js';
 import { harnessRef, type Parsed, parseOptions, UsageError } from './options.js';
 import { describeItem, formatPlan, formatResult, formatStatus } from './print.js';
 
@@ -35,9 +35,15 @@ Commands:
   new <harness>[@version] <dir>           Create a project from a starter harness
   init <harness>[@version]                Create a project from a starter in the current empty directory
   validate <dir>                          Check a harness directory against the format
+  library add <address>                   Add a library (an https:// or ssh:// address, or a path)
+  library list                            Show the configured libraries
+  library remove <namespace>              Stop using a library
+  library index [dir]                     Write index.json for a library you own (from its tags)
 
 Options:
-  --library <dir>        The library repository to read harnesses from (a git repository here)
+  --library <dir>        Read harnesses from a library directory on this machine, as it is (no
+                         index, wait or revocation). Without it, the configured libraries are used
+  --offline              Use the copy of the libraries fetched earlier; no network
   --target <path>        The workspace package to apply to or remove from (default: the root)
   --param <name=value>   An answer to a harness parameter (repeatable)
   --resolve <x=answer>   Answer a decision or a conflict, by path or claim id: ours, theirs,
@@ -53,6 +59,11 @@ Options:
   --seeds                remove: also delete starter files still as they were written
   --fetch                status: look for newer versions
   --check                status: exit with 1 when executable content changed since it was accepted
+                         or an applied version is revoked
+  --wait-days <n>        library add: days a new version waits before it is offered (default 7)
+  --namespace <name>     library index: the library's namespace (once; then it is read from index.json)
+  --name <name>          library index: the library's name
+  --maintainer <who>     library index: maintainer of a harness CODEOWNERS does not cover (repeatable)
   --pm <manager>         The package manager, when the repository does not say (pnpm, npm, yarn, bun)
   -h, --help             Show this help
   -v, --version          Show the version
@@ -74,6 +85,8 @@ export interface Io {
   err: (text: string) => void;
   /** Asks a yes/no question; `undefined` when there is no terminal to ask in. */
   ask?: (question: string) => Promise<boolean>;
+  /** Where the library list and the library cache live; the user's own directories by default. */
+  paths?: Paths;
 }
 
 function terminalIo(): Io {
@@ -105,37 +118,28 @@ function isDir(path: string): boolean {
 }
 
 /**
- * Where harnesses come from: `--library`, or else the library each application's lock entry names,
- * when it is a directory on this machine. Configured and remote libraries arrive with task E7.
+ * Where harnesses come from: `--library <dir>` (a library directory on this machine, read as it
+ * is), or else the libraries the person configured. The lock's `source.library` is only matched
+ * against those: a repository cannot name a place to fetch from.
  */
-async function providerFor(parsed: Parsed, cwd: string): Promise<HarnessProvider> {
+async function providerFor(parsed: Parsed, io: Io, fetchNow = true): Promise<HarnessProvider> {
   if (parsed.library !== undefined) {
-    const dir = resolve(cwd, parsed.library);
+    const dir = resolve(io.cwd, parsed.library);
     if (!isDir(dir)) throw new UsageError(`--library ${parsed.library} is not a directory.`);
     return gitLibrary(dir);
   }
-  const root = (await repositoryRoot(cwd)) ?? cwd;
-  const lockPath = resolve(root, LOCK_FILE);
-  const pins = existsSync(lockPath) ? parseLock(readFileSync(lockPath, 'utf8')).applications : [];
-  const local = (library: string): HarnessProvider => {
-    if (!isDir(library)) {
-      throw new OperationError(
-        `The library ${library} is not a directory on this machine; pass --library <path to a clone of it>.`,
-      );
-    }
-    return gitLibrary(library);
-  };
-  const forId = (id: string): HarnessProvider => {
-    const pin = pins.find((app) => app.harness === id);
-    if (pin === undefined)
-      throw new UsageError(`No library is known for ${id}; pass --library <dir>.`);
-    return local(pin.source.library);
-  };
-  return {
-    versions: (id) => forId(id).versions(id),
-    resolve: (id, v) => forId(id).resolve(id, v),
-    load: (pin: LockSource) => local(pin.library).load(pin),
-  };
+  const paths = io.paths ?? defaultPaths();
+  const config = await readConfig(paths.configFile);
+  if (config.libraries.length === 0) {
+    throw new UsageError(
+      'No library is configured. Add one with "harnessed library add <address>", or pass --library <directory>.',
+    );
+  }
+  return librariesProvider(config.libraries, {
+    cacheDir: paths.cacheDir,
+    mode: parsed.offline || !fetchNow ? 'cached' : 'online',
+    warn: (text) => io.err(`warning: ${text}\n`),
+  });
 }
 
 /** Collects the consent: `--accept` first, then, in a terminal, one question per item left. */
@@ -219,7 +223,7 @@ async function operation(command: string, parsed: Parsed, io: Io): Promise<numbe
   let shown: OperationPlan | undefined;
   const result = await runOperation(req, {
     cwd: io.cwd,
-    provider: await providerFor(parsed, io.cwd),
+    provider: await providerFor(parsed, io),
     adapters: DEFAULT_ADAPTERS,
     resolutions: parsed.resolutions,
     here: parsed.here,
@@ -256,13 +260,12 @@ async function starter(command: string, parsed: Parsed, io: Io): Promise<number>
   const dir = command === 'new' ? parsed.positionals[1] : '.';
   if (dir === undefined)
     throw new UsageError('new needs a directory: harnessed new <harness> <dir>.');
-  if (parsed.library === undefined) throw new UsageError(`${command} needs --library <dir>.`);
   const result = await createProject({
     dir: resolve(io.cwd, dir),
     harness: ref.id,
     ...(ref.version === undefined ? {} : { version: ref.version }),
     params: parsed.params,
-    provider: await providerFor(parsed, io.cwd),
+    provider: await providerFor(parsed, io),
     adapters: DEFAULT_ADAPTERS,
     resolutions: parsed.resolutions,
     exec: spawnExec,
@@ -297,7 +300,7 @@ async function statusCommand(parsed: Parsed, io: Io): Promise<number> {
   const root = (await repositoryRoot(io.cwd)) ?? io.cwd;
   let provider: HarnessProvider | undefined;
   try {
-    provider = await providerFor(parsed, root);
+    provider = await providerFor(parsed, { ...io, cwd: root }, parsed.fetch || parsed.check);
   } catch {
     provider = undefined;
   }
@@ -309,7 +312,7 @@ async function statusCommand(parsed: Parsed, io: Io): Promise<number> {
     ...(parsed.pm === undefined ? {} : { pm: parsed.pm }),
   });
   io.out(formatStatus(report));
-  return parsed.check && report.executableDrift ? 1 : 0;
+  return parsed.check && (report.executableDrift || report.revoked) ? 1 : 0;
 }
 
 async function validateCommand(parsed: Parsed, io: Io): Promise<number> {
@@ -350,6 +353,8 @@ export async function main(argv: readonly string[], io: Io = terminalIo()): Prom
         return await statusCommand(parsed, io);
       case 'validate':
         return await validateCommand(parsed, io);
+      case 'library':
+        return await libraryCommand(parsed, io, io.paths ?? defaultPaths());
       default:
         io.err(`harnessed: unknown command "${command}". Run "harnessed --help".\n`);
         return 2;
