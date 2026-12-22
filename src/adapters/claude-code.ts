@@ -313,6 +313,7 @@ const EVENT_ORDER: readonly HookEvent[] = [
 
 function hooks(intent: RenderedIntent, ctx: AdapterContext, out: Collector): void {
   const entries = new Map<HookEvent, { values: unknown[]; from: string[] }>();
+  const scripts = new Set<string>();
   for (const { hook, script } of intent.hooks) {
     const afterEdit = hook.event === 'after-edit';
     const globs = hook.globs ?? [];
@@ -351,7 +352,10 @@ function hooks(intent: RenderedIntent, ctx: AdapterContext, out: Collector): voi
         reason: `Claude Code reads hooks only from the root settings, so this ${hook.event} hook of ${ctx.target} runs in every session of the repository (from ${ctx.target}), not only when working there.`,
       });
     }
-    out.writes.push(owned(scriptPath, script.bytes, true, script.path));
+    // One script may serve several events; it is written once.
+    if (!scripts.has(scriptPath))
+      out.writes.push(owned(scriptPath, script.bytes, true, script.path));
+    scripts.add(scriptPath);
     const { matcher } = CLAUDE_HOOK_EVENTS[hook.event];
     const command = hookCommand({
       target: ctx.target,

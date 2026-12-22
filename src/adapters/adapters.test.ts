@@ -315,6 +315,25 @@ describe('claude-code', () => {
     ).toEqual([]);
   });
 
+  it('writes a script that serves two events once', () => {
+    const shared = blob('intent/hooks/check.sh', 'true\n');
+    const out = renderAdapters(
+      intent({
+        hooks: [
+          { hook: { event: 'before-stop', script: shared.path, blocking: true }, script: shared },
+          { hook: { event: 'after-edit', script: shared.path, blocking: false }, script: shared },
+        ],
+      }),
+      ROOT,
+    );
+    expect(out.issues).toEqual([]);
+    expect(paths(out)).toEqual([
+      `.claude/hooks/harnessed/${HARNESS}/root/check.sh`,
+      '.claude/settings.json#/hooks/PostToolUse',
+      '.claude/settings.json#/hooks/Stop',
+    ]);
+  });
+
   it('refuses globs on a hook that has no edited file', () => {
     const out = renderAdapters(
       intent({
