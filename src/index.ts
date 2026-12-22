@@ -33,6 +33,9 @@ export {
   schemaUrl,
 } from './format/schemas.js';
 export type * from './format/types.js';
+export * from './lock/index.js';
+export * from './merge/index.js';
+export * from './modes/index.js';
 export {
   describeHiddenChar,
   findHiddenText,

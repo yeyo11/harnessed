@@ -772,6 +772,65 @@ merges go one at a time.
   sections), `executableFileKind`, `FORBIDDEN_SETTINGS_POINTERS` and `LIFECYCLE_SCRIPTS` (for
   consent and the adapters), and the types of `src/format/types.ts`.
 
+#### What E3 settled (2026-12-22)
+
+- **Where it lives.** `src/modes/` plans one application (`planApply`, `planUpdate`, `planRemove`)
+  over **claims**: rendered content already placed at repository paths (`owned`, `seed`, `section`,
+  `keys`, `extends`; E4 builds them from the renderer and the adapters). A plan reads files through
+  a `read` function and never writes; it returns `writes` (before and after per file), `outcomes`
+  (plain English, `attention` on what the person must read), `decisions`, `conflicts` and the lock
+  `record`. **Atomic:** with any conflict or a base mismatch, `writes` is empty and there is no
+  `record`; `preview` still holds the would-be changes for the diff. Claims sharing a file compose
+  in order. `src/merge/` is `git merge-file --stdout` in a fresh temporary directory, with system
+  and global git config off (no drivers, no repository code, deterministic markers); `src/lock/`
+  reads, checks and writes the lock.
+- **Resolutions** are one map from claim id to `ours`, `theirs`, `adopt` or `{ content }`, with
+  `skip` = `ours` and `replace` = `theirs` for the apply decisions of section 4.1. Claim ids: the
+  path for whole files (the base path for `extends`), `<file>#<harness>#<section>` for sections,
+  `<file>#<pointer>` for keys, `<config>#/extends` for the extends link. `adopt` answers only an
+  apply decision, never a conflict.
+- **Base check.** `verifyBase` compares the re-rendered old claims with the lock's hashes, both the
+  hashes and the set of claims; any difference stops update and remove (`stop.reason:
+  "base-mismatch"`). Hashes: sha256 of the bytes (whole files), of the block with LF line ends and a
+  final one (sections), of the canonical JSON of the value with sorted keys (keys).
+- **`keys` update rule, made explicit:** current = new → nothing; new = base → the team's value
+  stays (a key the team deleted stays deleted); current = base → set new; anything else is a
+  conflict carrying the three values. The table's two rules alone would call every team edit of a
+  key the harness did not change a conflict. **Arrays** are owned entry by entry: entries the new
+  version drops are removed by value, entries it adds are appended, the team's entries are never
+  touched, and an owned entry the team already had at apply is recorded as `shared` and left by
+  remove. A parent that is not an object, or a file that does not parse, is a conflict only `ours`
+  settles.
+- **`section` placement:** a new block goes at the end of the file after one blank line; remove
+  takes that blank line too, so apply then remove gives the file back byte for byte (when it ended
+  with a line end). The file's line ends and byte order mark are kept. Broken markers stop the
+  update; `ours` gives the section up (the claim is dropped), or a merged file that holds the block
+  once settles it.
+- **`extends` layout:** the base goes to `<target>/.harnessed/<harness id>/<path>` (`extendsLayout`)
+  and the config's `extends` names it relatively (`./.harnessed/…`). A config the team already has
+  gets the entry added (a decision defaulting to add, since it only adds a list entry and the plan
+  shows it); a string `extends` becomes a list. Remove takes out the entry the engine added (in a
+  seeded config too, unless `--seeds` deletes it unchanged), never another.
+- **The lock** gains, beyond section 2's example: `created` on sections (the application created
+  the file, so removing the last block deletes it when empty) and on keys (the shallowest container
+  the application created; remove prunes emptied containers up to it, and deletes the file when it
+  is `''`), `shared` on keys, `stub` and `link` on `extends` file records, and `dropped: [{ claim,
+  reason: skipped | overridden, by? }]` (a claim kept by the person at apply stays the team's on
+  every update; E4 writes the `overridden` ones). Keys are sorted alphabetically at every level,
+  arrays by identity (applications by harness, part, target; files by path; keys by file and
+  pointer…), two-space indentation, final newline. Unknown fields and short SHAs are refused.
+- **Editors** (spike S1's choices) go through one safety net: the edited text is parsed again and
+  must equal the old values with exactly the intended change, or nothing is written. New TOML
+  tables on a key's path are written as `[a.b]` sections (the library's default made them inline),
+  the value's own tables stay inline. YAML with several documents is refused; a YAML scalar changed
+  in place keeps its quotes and trailing comment.
+- **Dev dependency** `fast-check` (pinned) for the property test of section 15: random sequences of
+  team edits, harness releases and answers over `owned`, `section` and `keys` (arrays included);
+  after every clean update no team line, value or entry is gone, no line the team deleted is back,
+  and team text around a block is byte-identical; a conflict writes nothing. The test also fails if
+  its runs never merge, conflict or resolve, and a lossy merge or a lossy key rule makes it fail
+  with a shrunk counterexample (checked by hand).
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 
