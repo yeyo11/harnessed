@@ -175,7 +175,9 @@ describe('apply', () => {
         cwd: repo,
         provider: gitLibrary(library),
         consent: {
-          accepted: new Map([['key:package.json#/scripts/lint', `sha256:${'0'.repeat(64)}`]]),
+          accepted: new Map([
+            ['package-script:package.json#/scripts/lint', `sha256:${'0'.repeat(64)}`],
+          ]),
         },
       },
     );

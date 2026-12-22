@@ -1,0 +1,129 @@
+# writes
+
+== section AGENTS.md public/web#instructions
+   from intent/instructions/package.md, intent/instructions/commands.md, intent/rules/tests.md, intent/rules/style.md
+## acme
+
+Server functions live in `src/server/`.
+
+Test with `pnpm test`.
+
+## When working on `src/**/*.test.ts` or `src/**/*.test.tsx`
+
+Use Testing Library queries by role.
+
+Prefer named exports.
+
+== section CLAUDE.md public/web#instructions
+   from intent/instructions/package.md, intent/instructions/commands.md, intent/rules/tests.md, intent/rules/style.md
+@AGENTS.md
+
+== owned .claude/rules/harnessed/public/web/package/tests.md
+   from intent/rules/tests.md
+---
+paths:
+  - "src/**/*.test.ts"
+  - "src/**/*.test.tsx"
+---
+
+Use Testing Library queries by role.
+
+== owned .claude/rules/harnessed/public/web/package/style.md
+   from intent/rules/style.md
+Prefer named exports.
+
+== owned .claude/skills/add-route/SKILL.md
+   from intent/skills/add-route/SKILL.md
+---
+name: add-route
+description: Add a route with its loader and a test
+allowed-tools: Read, Edit, Bash(pnpm test)
+---
+
+Run `scripts/new-route.sh <name>`.
+
+== owned .claude/skills/add-route/scripts/new-route.sh (executable)
+   from intent/skills/add-route/scripts/new-route.sh
+#!/bin/sh
+echo "$1"
+
+== owned .claude/agents/reviewer.md
+   from intent/agents/reviewer.md
+---
+name: reviewer
+description: Reviews a diff for missing tests
+tools: Read, Grep
+model: opus
+---
+
+You review diffs.
+
+== owned .claude/commands/release-notes.md
+   from intent/commands/release-notes.md
+---
+description: Draft release notes
+argument-hint: <version>
+---
+
+Draft notes for $ARGUMENTS.
+
+== owned .claude/hooks/harnessed/public/web/package/format.sh (executable)
+   from intent/hooks/format.sh
+pnpm exec biome format --write "$1"
+
+== owned .claude/hooks/harnessed/public/web/package/guard-shell.sh (executable)
+   from intent/hooks/guard-shell.sh
+exit 0
+
+== keys .claude/settings.json /hooks/PreToolUse
+   from intent/hooks/guard-shell.sh
+[
+  {
+    "matcher": "Bash",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR\" && sh './.claude/hooks/harnessed/public/web/package/guard-shell.sh' || exit 2"
+      }
+    ]
+  }
+]
+
+== keys .claude/settings.json /hooks/PostToolUse
+   from intent/hooks/format.sh
+[
+  {
+    "matcher": "Edit|Write",
+    "hooks": [
+      {
+        "type": "command",
+        "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; i=$(cat); f=$(printf '%s\\n' \"$i\" | sed -n 's/.*\"file_path\" *: *\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1); r=${f#\"$CLAUDE_PROJECT_DIR/\"}; [ -n \"$f\" ] && [ \"$r\" != \"$f\" ] || exit 0; printf '%s\\n' \"$r\" | grep -Eq '^(src/(.*/)?[^/]*\\.(ts|tsx))$' || exit 0; cd \"$CLAUDE_PROJECT_DIR\" && printf '%s\\n' \"$i\" | sh './.claude/hooks/harnessed/public/web/package/format.sh' \"$r\" || exit 1"
+      }
+    ]
+  }
+]
+
+== keys .claude/settings.json /permissions/deny
+   from harness.json intent.package.permissions.deny
+[
+  "Bash(git push --force)"
+]
+
+== keys .claude/settings.json /permissions/allow
+   from harness.json intent.package.permissions.allow
+[
+  "Bash(pnpm test)"
+]
+
+# warnings
+
+- agents-md intent/skills/add-route: The skill "add-route" is not written for tools that read only AGENTS.md: no cross-tool location for it was verified.
+- agents-md intent/agents/reviewer.md: This agent is not written for tools that read only AGENTS.md: no cross-tool location for it was verified.
+- agents-md intent/commands/release-notes.md: This command is not written for tools that read only AGENTS.md: no cross-tool location for it was verified.
+- agents-md intent/hooks/format.sh: The after-edit hook is not written for tools that read only AGENTS.md, which have no hooks: for them this gate runs only in CI and local gates.
+- agents-md intent/hooks/guard-shell.sh: The before-shell hook is not written for tools that read only AGENTS.md, which have no hooks: for them this gate runs only in CI and local gates.
+- agents-md harness.json intent.package.permissions.deny: Tools that read only AGENTS.md have no permission settings; the deny rules (git push --force) are not written for them.
+- agents-md harness.json intent.package.permissions.allow: Tools that read only AGENTS.md have no permission settings; the allow rules (pnpm test) are not written for them.
+
+# issues
+

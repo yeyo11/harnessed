@@ -989,6 +989,168 @@ command line.
   another one is applied or removed (removing a harness others require is not refused); the
   dependency lockfile refresh after writing (E5's per-manager command) is not run yet.
 
+#### What E5 settled (2026-12-22)
+
+No new dependency. `src/consent/` finds the executable items and checks consent; `src/exec/` runs
+commands.
+
+- **Items come from what the plan writes, not from what the harness says it writes.** The input
+  is E3's `FileChange` list (each file before and after; several applications' changes to one file
+  are read as one, first `before` to last `after`) plus the commands the operation runs. So a
+  merge, a resolution the person typed and an adapter's output are covered alike, and only what
+  changes is an item: an update asks again for changed and new items only, as section 4.3 wants,
+  without reading the lock. A deleted executable is not an item.
+- **Kinds** (6.2, plus three the list implies): whole files by path and content
+  (`executableFileKind`, plus anything under `.claude/hooks/` as `hook-script` and anything under
+  `.github/actions/` as `ci-workflow`, since a workflow runs a local action); in `package.json`
+  each changed `scripts` member (`lifecycle-script` for `LIFECYCLE_SCRIPTS`), each changed member
+  of `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`, `overrides`,
+  `resolutions`, `pnpm.overrides`, and `packageManager`, `trustedDependencies`,
+  `pnpm.onlyBuiltDependencies`, `pnpm.patchedDependencies` whole; in tool settings each changed
+  `hooks.<Event>` (the event's whole array), each new `permissions.allow` entry, and `statusLine`,
+  `otelHeadersHelper`, `awsAuthRefresh`, `awsCredentialExport` (Claude Code runs those commands
+  too); in `Cargo.toml` each changed crate of the dependency tables (`target.<cfg>.*` included),
+  `[patch.*]`, `[replace]` and `package.build`; in `go.mod` each changed `require`, `replace`,
+  `tool` and `toolchain`; and the commands: `script:<id>`, `create`, `install:<target>`. A
+  structured file that does not parse is one item, shown whole; a `before` that does not parse
+  counts as empty.
+- **Ids and hashes.** `file:<path>`; `<kind>:<file>#<pointer>` for values (as E3's claim ids);
+  `allow-rule:<file>#<rule>`. The hash is sha256 of the file's bytes, of the canonical JSON of the
+  value (the lock's `hashValue`), or of the argv's JSON. Every check computes the hash again from
+  the item's content; an item whose `hash` field does not match is refused. **Plan hash:** sha256
+  over every item's id and hash, every file change (path, before and after content hash and
+  executable bit, text files included) and a caller `context` (operation, harness, version), so
+  any byte that differs from what the person saw changes it.
+- **Linked items.** A settings hook whose command names a script the plan writes (by its path from
+  the repository or from the settings' directory) is linked to it both ways: refusing one refuses
+  the other, so no hook runs a missing script. E6 must name the script's path in the hook command.
+- **The gates.** `guardWrites(changes, consents)` is the last call before writing: it refuses what
+  the engine never writes (`.mcp.json`, the forbidden settings keys when a plan adds or changes
+  them; a key the team already had is left alone), then any item not accepted with its current
+  hash, and returns the items for the lock's `exec`. `runItem` and `runRefresh` refuse a command
+  item before starting it. `--accept <id>=<sha256>` splits at the last `=`; one id with two hashes
+  is refused; there is no wildcard.
+- **A refused item is left out** by `dropRefused(claims, refused, { base })`: a file item, or any
+  item in a file written whole or by section, leaves out every claim on that file; an item inside
+  a `keys` value leaves out the claim, or trims only the member or array entry when the claim owns
+  a parent; a claim emptied this way is left out. In an update (`base` given) what is left out
+  keeps its previous version instead of being removed. E4 plans again with the result.
+- **Running.** `Exec` is `(command) => Promise<result>`, injectable; `checkCommand` runs before
+  any `Exec`, injected or not: a non-empty argv of strings without NUL, never a shell as the
+  program, an absolute directory, a timeout from 1 ms to an hour (default 10 minutes). The
+  engine's `nodeExec` spawns without a shell, stdin closed (a question gets end-of-file, not a
+  hang), output capped at 1 MiB per stream, in its own process group so a timeout (SIGTERM, then
+  SIGKILL after 2 s) stops the children too. Its environment is an **allowlist**: paths, locale,
+  temp dirs, toolchain homes, CA file paths, proxies without a user or password, and `NO_COLOR=1`;
+  everything else (tokens, `SSH_AUTH_SOCK`, `NODE_OPTIONS`, `npm_config_*`) stays out. An injected
+  `Exec` gets only the variables the engine adds and must build its own credential-free base.
+- **Lockfile refresh per manager:** `pnpm install --lockfile-only --ignore-scripts
+  --ignore-pnpmfile --no-frozen-lockfile`; `npm install --package-lock-only --ignore-scripts
+  --no-audit --no-fund`; `bun install --lockfile-only --ignore-scripts`; Yarn 2+ `yarn install
+  --mode=update-lockfile` with scripts off; **Yarn 1 (or an unknown Yarn)** has no lockfile-only
+  mode, so it is `yarn install --ignore-scripts`, an `install` item that needs consent; Cargo
+  `cargo generate-lockfile` only when there is no `Cargo.lock`, and **`cargo update --workspace`**
+  when there is one (`generate-lockfile` would rebuild it with the newest version of every crate,
+  changing the team's pins); `go mod tidy` with `GOTOOLCHAIN=local`, so a `toolchain` line cannot
+  make go download and run another toolchain.
+
+#### What E6 settled (2026-12-22)
+
+No new dependency: `yaml` writes agent front matter, `jsonc-parser` reads settings files.
+
+- **Shape.** `src/adapters/`: an adapter is `{ id, version, render(intent, ctx) }` with `intent` the
+  renderer's `RenderedIntent` and `ctx = { harness, part, target }` (the harness id names markers and
+  directories; `rootRel` is not needed, hooks use `$CLAUDE_PROJECT_DIR`). It returns E3's claims
+  directly, `writes: [{ claim, from }]` (`from`: the intent items behind it), plus `warnings` and
+  `issues`; a result with any issue must not be written. `renderAdapters(intent, ctx, adapters)`
+  runs the versions a lock names (`CURRENT_ADAPTERS` = both at `1.0.0`; `adapterFor(id, version)`),
+  `agents-md` first, refuses an unknown adapter or version, `claude-code` without `agents-md` (whose
+  file it imports), and two intent items landing on one path.
+- **Sections.** One per part and file: `<harness>#instructions` for the package part and
+  `<harness>#root-instructions` for the root part, so a repository without a workspace (both parts
+  at `.`) holds both. `AGENTS.md` gets the instructions, then each rule as `## When working on
+  \`<glob>\`` and its body (a rule without `paths` is plain text). `CLAUDE.md` gets `@AGENTS.md`
+  when the part has instructions or rules; the format has no Claude-only vocabulary, so nothing else.
+- **Paths, a change from section 5's table.** Rules go to
+  `<target>/.claude/rules/harnessed/<harness id>/<part>/<name>.md` and hook scripts to
+  `<target>/.claude/hooks/harnessed/<harness id>/<part>/<script>` (rules are found recursively): the
+  full id keeps two namespaces apart and the part keeps the two parts at one root apart. Skills,
+  agents and commands go to `<target>/.claude/skills/<name>/`, `agents/<name>.md`,
+  `commands/<name>.md`, since their names are what the person types.
+- **Hooks.** One entry per hook in the root `.claude/settings.json` at `/hooks/<Event>` (an array,
+  `keys` by value). The command is POSIX `sh`: it needs `$CLAUDE_PROJECT_DIR`, runs the script from
+  the target's directory, and makes `blocking` exact (any failure exits 2 when blocking, 1
+  otherwise). An `after-edit` command is guarded: it reads `tool_input.file_path` from the JSON
+  input, runs only for a file inside the target that matches `globs` (translated to `grep -E`), and
+  passes the target-relative path as `$1`; the JSON still reaches the script on stdin. A path the
+  guard cannot read (an escape in it) is skipped. Globs on another event are refused; a blocking
+  `session-start` is a warning (Claude Code cannot block it); a package's non-edit hook is a warning
+  (it runs in every session of the repository, from the package).
+- **Permissions** are lifted to the root settings like hooks, for the same reason, with a warning.
+  A rule is Claude Code's form (`Read(./.env)`) or a bare command (`Bash(<command>)`). `allow` takes
+  only `Bash(<one command>)`, with no `*` and no shell syntax (`; & | < > $` backquote, backslash).
+- **Front matter** is checked against the neutral vocabulary and anything else is refused: rules
+  `paths`; skills the portable fields (`name` = the directory, `description` required, every
+  `allowed-tools` entry checked like `allow`, no wildcard); agents `name` (= the file),
+  `description` (required), `tools`, `tier` (`deep`/`standard`/`fast` → `opus`/`sonnet`/`haiku`);
+  commands `description`, `argument-hint`. A `.claude-plugin` directory inside a skill is refused
+  (it would load as a plugin with its own hooks).
+- **Forbidden writes, wider than section 5.** `forbiddenWriteIssues(claims)` refuses, over any
+  claims: `.mcp.json`; any `.claude-plugin` path; in `.claude/settings*.json`, section 5's keys plus
+  `/statusLine`, `/awsAuthRefresh`, `/awsCredentialExport`, `/otelHeadersHelper` (each runs a
+  command, as `apiKeyHelper` does) and `/permissions/additionalDirectories` (widens reach), found
+  through a `keys` value, a parent pointer or a whole file (a settings file it cannot read is
+  refused); and `hooks`, `mcpServers`, `permissionMode` in the front matter of `.claude/agents`,
+  `skills` or `commands` markdown. `renderAdapters` runs it on its own output.
+- **For the next tasks.** E4 runs `forbiddenWriteIssues` over every claim of an application,
+  `files/` included; treats array-valued `keys` claims on one pointer (`/hooks/<Event>`,
+  `/permissions/deny|allow`) from several applications as shared by entry, not as a claim conflict
+  (the root and package parts, every package, every harness write there); shows the warnings in the
+  plan; and computes the 200-line budget per instruction file. Spike S2 checks that nested
+  `.claude/agents` and `.claude/commands` load on demand, that nested rules' `paths` are
+  package-relative, and that several sections importing `@AGENTS.md` load it once. Validate does not
+  yet check the front matter rules nor the wider settings list; SEC should review both.
+
+#### What SEC settled (2026-12-22)
+
+The review is [security-review-1.md](security-review-1.md): twelve findings, each fixed with a test.
+No new dependency. What changes the design above:
+
+- **E4, E5 and E6 are joined.** The plan's executable items are E5's, read from the plan's real
+  writes and the scripts' argvs (ids such as `package-script:package.json#/scripts/lint`); the
+  operation calls `guardWrites` right before writing, recomputing them from `consentInput`, never
+  from `plan.items`; `forbiddenWrites` stops the plan early. Consent no longer reads the lock (E4's
+  "the lock already accepted this hash"): only what changes is asked for, by construction. The
+  lock's `exec` still records the executable claims, for `status`. E6's adapters are registered and
+  are the default of `PlanOptions.adapters` (the intent was silently dropped before); an adapter
+  issue refuses the application. `forbiddenWriteIssues` runs over every claim of an application,
+  `files/` included. `spawnExec` is E5's `nodeExec`; every script passes `checkCommand` first. Not
+  joined yet: E5's `dropRefused` (a refused item still stops the whole operation, E4's departure)
+  and the lockfile refresh after writing.
+- **Section 6.2 grows.** Executable besides the plan's list: a file a hook, a settings helper, an
+  allow rule or a skill's `allowed-tools` names (`sh scripts/check.sh`), each new `allowed-tools`
+  entry of `.claude/{skills,commands,agents}` markdown (an `allow-rule`), and `tool-config` files
+  that make a tool run code on its own (`.yarnrc.yml`, `.npmrc`, `.pnpmfile.cjs`, `bunfig.toml`,
+  `.cargo/config.toml`, `rust-toolchain.toml`, `.yarn/{plugins,releases,sdks}/`,
+  `.vscode/tasks.json`, `.devcontainer/`, `.envrc`, `mise.toml`), plus `pnpm-workspace.yaml`'s
+  build and resolution settings.
+- **Section 5's refused keys grow** to one list in `src/format/executables.ts`
+  (`REFUSED_SETTINGS_POINTERS`), used by validate, consent and the adapters: E6's five plus
+  `gcpAuthRefresh`, `fileSuggestion`, `subagentStatusLine`, `proxyAuthHelper`, `processWrapper`,
+  `policyHelper` (commands in the settings schema of Claude Code 2.1.327). A settings file or front
+  matter the engine cannot read is refused, not shown as one item.
+- **Paths are compared without case** (macOS and Windows open `.Claude/settings.json` as
+  `.claude/settings.json`), and the engine refuses, at validate and on every read and write: `.git`
+  at any depth in any case, a trailing dot or space, `:`, a backslash, `~<digit>` short names,
+  control and hidden characters.
+- **Section 6.4 grows** to every default-ignorable code point (variation selectors, Hangul fillers,
+  the combining grapheme joiner), with one U+FE0E or U+FE0F allowed right after a character that has
+  an emoji presentation; escapes are scanned after parsing in JSON with comments, TOML and markdown
+  front matter too.
+- **What scripts write.** Before the commit, changes beyond the plan are read: a refused write stops
+  the commit, other executable content is listed in `OperationResult.unreviewed`, the commit message
+  and the CLI's output. Not checked with `--here`.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 

@@ -150,6 +150,11 @@ describe('undeclared files', () => {
     ['a/./b', 'empty'],
     ['.git/hooks/pre-commit', '.git'],
     ['.harnessed/x.json', 'reserves'],
+    ['apps/web/.GIT/hooks/pre-commit', '.git'],
+    ['.git./hooks/pre-commit', 'trailing dot'],
+    ['GIT~1/hooks/pre-commit', 'short name'],
+    ['.claude /settings.json', 'trailing dot or space'],
+    ['notes.md:hidden', 'alternate stream'],
   ])('refuses the unsafe path %s', (path, why) => {
     const result = validateHarness(
       editManifest(sampleSource(), (m) => {
@@ -361,6 +366,14 @@ describe('hidden text', () => {
     ['soft hyphen (Cf)', 0x00ad],
     ['Arabic letter mark (Cf)', 0x061c],
     ['Mongolian vowel separator (Cf)', 0x180e],
+    // Default ignorable, not Cf: they render as nothing and carry GlassWorm-style payloads.
+    ['variation selector 1', 0xfe00],
+    ['emoji presentation selector after a letter', 0xfe0f],
+    ['variation selector 17', 0xe0100],
+    ['variation selector 256', 0xe01ef],
+    ['combining grapheme joiner', 0x034f],
+    ['Hangul filler', 0x3164],
+    ['halfwidth Hangul filler', 0xffa0],
   ];
 
   it.each(ranges)('refuses a %s in an instruction file', (_name, cp) => {
@@ -395,6 +408,38 @@ describe('hidden text', () => {
       withFile(sampleSource(), 'files/root/.github/workflows/ci.yml', file(yaml)),
       'hidden-text',
     );
+  });
+
+  it('refuses hidden text written as an escape in JSON with comments', () => {
+    const jsonc = '// the base config\n{ "compilerOptions": { "outDir": "dist\\u200b" }, }\n';
+    expectRefused(withOwned(sampleSource(), 'root', 'tsconfig.json', file(jsonc)), 'hidden-text');
+    const clean = '// the base config\n{ "compilerOptions": { "outDir": "dist" }, }\n';
+    expect(codes(withOwned(sampleSource(), 'root', 'tsconfig.json', file(clean)))).toEqual([]);
+  });
+
+  it('refuses hidden text written as a TOML escape', () => {
+    const toml = 'edition = "2021\\u2066"\n';
+    expectRefused(withOwned(sampleSource(), 'root', 'rustfmt.toml', file(toml)), 'hidden-text');
+  });
+
+  it('refuses hidden text written as an escape in a skill front matter', () => {
+    const skill = '---\nname: add-route\ndescription: "Add a route\\u202e"\n---\nUse the router.\n';
+    expectRefused(
+      withFile(sampleSource(), 'intent/skills/add-route/SKILL.md', file(skill)),
+      'hidden-text',
+    );
+  });
+
+  it('refuses a run of variation selectors after an emoji', () => {
+    const text = `Ship it \u{1F680}\uFE0F\uFE01\u{E0101}\n`;
+    const source = withFile(sampleSource(), 'intent/instructions/root.md', file(text));
+    expect(codes(source)).toEqual(['hidden-text', 'hidden-text']);
+  });
+
+  it('accepts one presentation selector after a character that has two looks', () => {
+    const text = 'Careful \u26A0\uFE0F, step 1\uFE0F\u20E3, done \u2714\uFE0E\n';
+    const source = withFile(sampleSource(), 'intent/instructions/root.md', file(text));
+    expect(codes(source)).toEqual([]);
   });
 
   it('refuses hidden text in a file name', () => {
@@ -570,6 +615,17 @@ describe('undeclared executables', () => {
     '/enabledMcpjsonServers',
     '/enabledPlugins',
     '/extraKnownMarketplaces',
+    // Each runs a command of the repository's choosing, as apiKeyHelper does.
+    '/statusLine',
+    '/otelHeadersHelper',
+    '/awsAuthRefresh',
+    '/awsCredentialExport',
+    '/permissions/additionalDirectories',
+    '/gcpAuthRefresh',
+    '/fileSuggestion',
+    '/subagentStatusLine',
+    '/proxyAuthHelper',
+    '/processWrapper',
   ])('refuses the forbidden settings key %s', (pointer) => {
     const segments = pointer.slice(1).split('/');
     const value: JsonObject = {};
@@ -590,6 +646,22 @@ describe('undeclared executables', () => {
 
   it('refuses .mcp.json', () => {
     expectRefused(withOwned(sampleSource(), 'root', '.mcp.json', json({})), 'forbidden-setting');
+  });
+
+  it('reads settings, workflows and .mcp.json whatever their case, as macOS and Windows do', () => {
+    expectRefused(
+      withOwned(sampleSource(), 'root', '.Claude/Settings.json', json({ env: { A: '1' } })),
+      'forbidden-setting',
+    );
+    expectRefused(withOwned(sampleSource(), 'root', '.MCP.json', json({})), 'forbidden-setting');
+    expectRefused(
+      withOwned(sampleSource(), 'root', '.GitHub/Workflows/release.yml', file(CI_YAML)),
+      'undeclared-executable',
+    );
+    expectRefused(
+      withOwned(sampleSource(), 'root', '.Husky/pre-commit', file('pnpm lint\n')),
+      'undeclared-executable',
+    );
   });
 
   it('refuses a script not declared under scripts, or declared differently', () => {

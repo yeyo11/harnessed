@@ -84,7 +84,7 @@ describe('cli', () => {
     const first = io(repo);
     expect(await run(['apply', 'public/demo', '--library', library], first)).toBe(1);
     const accept = /--accept (\S+)/.exec(first.stderr)?.[1] ?? '';
-    expect(accept).toMatch(/^key:package\.json#\/scripts\/lint=sha256:[0-9a-f]{64}$/);
+    expect(accept).toMatch(/^package-script:package\.json#\/scripts\/lint=sha256:[0-9a-f]{64}$/);
 
     const second = io(repo);
     expect(

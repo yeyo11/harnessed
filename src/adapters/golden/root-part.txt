@@ -1,0 +1,63 @@
+# writes
+
+== section AGENTS.md public/web#root-instructions
+   from intent/instructions/root.md
+## Workspace
+
+Run `pnpm -r lint` from the root.
+
+== section CLAUDE.md public/web#root-instructions
+   from intent/instructions/root.md
+@AGENTS.md
+
+== owned .claude/hooks/harnessed/public/web/root/typecheck.sh (executable)
+   from intent/hooks/typecheck.sh
+#!/bin/sh
+pnpm exec tsc --noEmit
+
+== owned .claude/hooks/harnessed/public/web/root/hello.sh (executable)
+   from intent/hooks/hello.sh
+echo hello
+
+== keys .claude/settings.json /hooks/SessionStart
+   from intent/hooks/hello.sh
+[
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR\" && sh './.claude/hooks/harnessed/public/web/root/hello.sh' || exit 1"
+      }
+    ]
+  }
+]
+
+== keys .claude/settings.json /hooks/Stop
+   from intent/hooks/typecheck.sh
+[
+  {
+    "hooks": [
+      {
+        "type": "command",
+        "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR\" && sh './.claude/hooks/harnessed/public/web/root/typecheck.sh' || exit 2"
+      }
+    ]
+  }
+]
+
+== keys .claude/settings.json /permissions/deny
+   from harness.json intent.root.permissions.deny
+[
+  "Bash(rm -rf *)",
+  "Read(./.env)"
+]
+
+# warnings
+
+- agents-md intent/hooks/typecheck.sh: The before-stop hook is not written for tools that read only AGENTS.md, which have no hooks: for them this gate runs only in CI and local gates.
+- agents-md intent/hooks/hello.sh: The session-start hook is not written for tools that read only AGENTS.md, which have no hooks: for them this gate runs only in CI and local gates.
+- agents-md harness.json intent.root.permissions.deny: Tools that read only AGENTS.md have no permission settings; the deny rules (Bash(rm -rf *), Read(./.env)) are not written for them.
+- claude-code intent/hooks/hello.sh: Claude Code cannot block the start of a session; this hook runs and its failure is shown, without blocking.
+
+# issues
+

@@ -1,3 +1,5 @@
+export * from './adapters/index.js';
+export * from './consent/index.js';
 export {
   DETECTED_FACT_NAMES,
   DETECTED_FACTS,
@@ -15,6 +17,7 @@ export {
   type Recommendation,
   type TargetDetection,
 } from './detect/index.js';
+export * from './exec/index.js';
 export {
   EXECUTABLE_SETTINGS_POINTERS,
   type ExecutableFileKind,
@@ -94,7 +97,6 @@ export {
   type PlannedScript,
   type PlanOptions,
   parseVersion,
-  planHash,
   planOperation,
   type RemoveRequest,
   type Requested,

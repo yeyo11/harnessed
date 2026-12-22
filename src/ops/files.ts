@@ -6,22 +6,38 @@
 
 import { chmod, lstat, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { fileSystemAliasReason, foldPath } from '../format/executables.js';
 import { bytesEqual } from '../merge/merge-file.js';
 import type { FileChange, FileState } from '../modes/run.js';
+import { describeHiddenChar, findHiddenText } from '../validate/hidden-text.js';
 import { OperationError } from './types.js';
 
-function checkPath(path: string): void {
+/**
+ * Why the engine must not read or write `path`, or `undefined`. A `.git` at any depth, in any case,
+ * is refused: `.GIT/hooks/pre-commit` is the repository's hook on macOS and Windows, and a nested
+ * repository's `.git` holds hooks of its own. So are names a file system reads as another name and
+ * names with invisible characters, which macOS also drops.
+ */
+export function unsafeRepositoryPath(path: string): string | undefined {
   const parts = path.split('/');
   if (
     path === '' ||
     path.startsWith('/') ||
-    parts.some((part) => part === '' || part === '.' || part === '..') ||
-    parts[0] === '.git'
+    parts.some((part) => part === '' || part === '.' || part === '..')
   ) {
-    throw new OperationError(
-      `Refusing the path "${path}": it is not a plain path inside the repository.`,
-    );
+    return 'it is not a plain path inside the repository';
   }
+  if (parts.some((part) => foldPath(part) === '.git')) return 'it is inside .git';
+  const alias = fileSystemAliasReason(path);
+  if (alias !== undefined) return `it ${alias}`;
+  const hidden = findHiddenText(path, 1)[0];
+  if (hidden !== undefined) return `it contains ${describeHiddenChar(hidden)}`;
+  return undefined;
+}
+
+function checkPath(path: string): void {
+  const reason = unsafeRepositoryPath(path);
+  if (reason !== undefined) throw new OperationError(`Refusing the path "${path}": ${reason}.`);
 }
 
 async function kind(absolute: string): Promise<'file' | 'dir' | 'link' | 'other' | undefined> {

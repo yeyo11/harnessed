@@ -5,19 +5,27 @@
 
 const SHELLS = new Set([
   'sh',
+  'ash',
   'bash',
   'zsh',
   'dash',
   'ksh',
+  'mksh',
+  'yash',
   'fish',
   'csh',
   'tcsh',
+  'nu',
+  'xonsh',
+  'elvish',
+  'busybox',
   'cmd',
-  'cmd.exe',
   'powershell',
-  'powershell.exe',
   'pwsh',
 ]);
+
+/** Programs that run the program named in their arguments, which is then the one to judge. */
+const WRAPPERS = new Set(['env', 'nohup', 'nice', 'time', 'timeout', 'xargs', 'sudo', 'doas']);
 
 const EXACT_VERSION =
   /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -27,9 +35,24 @@ function programName(argv0: string): string {
   return (slash === -1 ? argv0 : argv0.slice(slash + 1)).toLowerCase();
 }
 
+/** `bash.exe` and `BASH` are bash too: Windows ignores case and adds an extension. */
+function bareProgram(argv0: string): string {
+  return programName(argv0).replace(/\.(exe|com|cmd|bat)$/, '');
+}
+
+/**
+ * Whether the command runs a shell, directly or through a wrapper (`env sh -c …`, `nice bash`):
+ * the engine runs an argv so that what the person accepted is what runs, word for word.
+ */
 export function isShell(argv: readonly string[]): boolean {
   const first = argv[0];
-  return first !== undefined && SHELLS.has(programName(first));
+  if (first === undefined) return false;
+  const program = bareProgram(first);
+  if (SHELLS.has(program)) return true;
+  if (!WRAPPERS.has(program)) return false;
+  // Which word a wrapper runs depends on its flags (`timeout 10 sh`, `nice -n 5 sh`), so any word
+  // after it that names a shell counts; refusing a harmless wrapped command is the safe mistake.
+  return argv.slice(1).some((word) => SHELLS.has(bareProgram(word.split('=').pop() ?? '')));
 }
 
 /**

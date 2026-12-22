@@ -1,78 +1,35 @@
 /**
- * The command runner the CLI uses until the execution task (E5) provides its own: an argv (never a
- * shell), stdin closed, a timeout that kills, output captured, and an environment reduced to what
- * a toolchain needs to find itself. Credentials in variables (tokens, keys) are not passed.
+ * The command runner the CLI gives the operations: E5's `nodeExec` behind the operations' `Exec`
+ * seam. An argv (never a shell), stdin closed, a timeout that stops the whole process group (a
+ * `create-*` CLI's children included), output captured, and an allowlisted environment without
+ * credentials.
  */
 
-import { spawn } from 'node:child_process';
+import { scrubEnv } from '../exec/env.js';
+import { nodeExec } from '../exec/exec.js';
 import type { Exec, ExecResult } from './types.js';
 
-const PASSED = [
-  'PATH',
-  'HOME',
-  'USER',
-  'LOGNAME',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TERM',
-  'TMPDIR',
-  'TEMP',
-  'TMP',
-  'SYSTEMROOT',
-  'PNPM_HOME',
-  'COREPACK_HOME',
-  'CARGO_HOME',
-  'RUSTUP_HOME',
-  'GOPATH',
-  'GOROOT',
-  'GOMODCACHE',
-  'GOCACHE',
-];
+/** Every command knows it runs unattended: no prompts, no interactive progress. */
+const ADDED = { CI: '1' };
 
-const LIMIT = 1024 * 1024;
-
+/** The environment a command gets: E5's allowlist of `source`, plus `CI=1`. */
 export function childEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const env: Record<string, string> = { CI: '1' };
-  for (const name of PASSED) {
-    const value = source[name];
-    if (value !== undefined) env[name] = value;
-  }
-  return env;
+  return scrubEnv(source, ADDED);
 }
 
-export const spawnExec: Exec = (request) =>
-  new Promise<ExecResult>((resolve) => {
-    const [program, ...args] = request.argv;
-    if (program === undefined) {
-      resolve({ code: null, signal: null, stdout: '', stderr: 'empty command', timedOut: false });
-      return;
-    }
-    const child = spawn(program, args, {
-      cwd: request.cwd,
-      env: childEnv(),
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, request.timeoutMs);
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (stdout.length < LIMIT) stdout += chunk.toString('utf8');
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (stderr.length < LIMIT) stderr += chunk.toString('utf8');
-    });
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}`, timedOut });
-    });
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr, timedOut });
-    });
+export const spawnExec: Exec = async (request) => {
+  const result = await nodeExec({
+    argv: request.argv,
+    cwd: request.cwd,
+    env: ADDED,
+    timeoutMs: request.timeoutMs,
   });
+  const out: ExecResult = {
+    code: result.exitCode,
+    signal: result.signal,
+    stdout: result.stdout,
+    stderr: result.error === undefined ? result.stderr : `${result.stderr}${result.error}`,
+    timedOut: result.timedOut,
+  };
+  return out;
+};
