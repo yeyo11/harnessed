@@ -1,0 +1,768 @@
+---
+created_at: 2026-12-22T12:00:00Z
+updated_at: 2026-12-22T12:00:00Z
+tags:
+    - plan
+    - harnesses
+    - harnessed
+    - instructions
+    - security
+    - monorepo
+    - design-system
+---
+# Plan: harnesses, set up a repository for high-quality AI-assisted work
+
+**Status, 2026-12-22: designed, not built.** The owner's decisions of 2026-12-22 are the frame; this
+plan settles everything they leave open. The research behind it (prior art, Claude Code's mechanisms
+checked on 2026-12-22 against CLI 2.1.353, the incidents, the evidence on quality) is the report
+`/tmp/harness-research.md`; the parts this plan depends on are quoted where they matter, so the
+report is not needed to build it.
+
+A **harness** is a versioned package, per stack, that writes into a repository (or into one package
+of a monorepo) what makes AI-assisted work there good: instructions and rules, agents, skills and
+commands, hooks, real quality checks (linter configs such as Biome, a strict `tsconfig`, tests, CI
+workflows, local gates), a starter (a project from zero, including the stack's `create-*` CLI),
+custom scripts, and changelog and release setup. The result lives in git, so the team and any tool
+see it, with or without Claudio.
+
+## The owner's decisions (2026-12-22)
+
+- **Scope of a harness:** everything listed above, per stack (TanStack Start, React, NestJS, Rust,
+  Go…), monorepo-aware (a root part and per-package parts).
+- **Applying writes into the repository.**
+- **No vendor lock-in.** The format is neutral and ours: a data package in git with a manifest and a
+  permissions manifest. Instructions go to `AGENTS.md`, skills follow the open Agent Skills format,
+  and per-tool **adapters** generate each tool's files. v1 adapters: `agents-md` (common) and
+  `claude-code` (a thin `CLAUDE.md` importing `@AGENTS.md`, and `.claude/` hooks, agents, commands,
+  settings). Cursor, Copilot and others later, without touching any harness.
+- **The engine is its own open-source project**: npm package `@yeyo11/harnessed` (the unscoped name
+  is taken), command `harnessed`, GitHub repo `yeyo11/harnessed`, with `apply`, `update` (three-way
+  merge against a stored base, as copier does), `remove`, `status`, and `init`/`new` from a starter,
+  and a lockfile in the repository. Claudio depends on it and adds the UI: library browsing, stack
+  detection and recommendations, a diff before applying (Claudio's `DiffView`), consent item by item
+  for anything executable, and measuring whether a harness helps.
+- **Libraries:** a public one on GitHub under yeyo11 (`yeyo11/harnessed-library`), publishing by pull
+  request, reviewed by the owner or maintainers, with CI that validates and runs evals; private ones
+  are any git repository a team owns. Both supported.
+- **v1 may** touch CI workflows and dependencies, create projects from zero (running `create-*` CLIs)
+  and run custom scripts, always shown first and confirmed item by item.
+
+## What this plan decides, in short
+
+| # | Decision |
+| --- | --- |
+| D1 | A harness is a directory with `harness.json` (manifest), `permissions.json` and a `files/` tree; pure data, no install hooks. Executable things are files it writes or items it declares, never code the engine runs on its own |
+| D2 | Five ownership modes per file: `owned`, `section`, `extends`, `seed`, plus `keys` for structured files several harnesses share |
+| D3 | Logic-less templating with one token form, `{{h:name}}`. No conditionals inside files; whole files and parts may carry a declarative `when` |
+| D4 | Composition by `requires` (semver ranges), soft `after`, `conflicts`, a topological order and cycle errors. Two harnesses on one path is an error unless the modes make the claims disjoint |
+| D5 | `harnessed.lock.json` at the repository root records every application with the source's full commit SHA and the hash of every rendered base; bases are re-rendered from the pinned SHA and checked against those hashes, never stored in the repository |
+| D6 | Apply, update and remove never write into the person's checkout: they build a branch in a temporary worktree, one commit, and show the diff. An update with any conflict writes nothing and leaves the lock untouched; conflicts are resolved as explicit inputs to a second run |
+| D7 | Monorepo targets come from the workspace definition (pnpm, npm, yarn, bun, Cargo, Go); a harness has a `root` part and a `package` part, and the root part is applied once however many packages use it |
+| D8 | Adapters turn a neutral *intent* (instructions, rules, skills, agents, commands, hooks, permissions) into files with modes; what a tool cannot express is a warning in the plan, never dropped silently |
+| D9 | Consent is bound to content: every executable item has a sha256, the engine refuses to run or write an executable item whose hash the caller did not accept, and Claudio's apply screen is the consent point because a headless CLI trusts the folder |
+| D10 | Libraries are git repositories with a CI-generated `index.json`; versions are pinned by commit SHA, offered after a 7-day wait, and revocable through the index |
+| D11 | Quality is measured against a no-harness baseline on the same tasks, with deterministic gates as the main signal and cost and steps beside it; nothing is promoted on stars |
+| D12 | Claudio's project templates stay Claudio configuration and *suggest* harnesses; a harness never changes Claudio's project settings |
+| D13 | The one rule holds: the engine never talks to an agent; it writes the vendors' documented files. Claudio reaches Claude Code only through rows already in [cli-surfaces.md](../cli-surfaces.md) (measuring reuses the instruction evals) |
+
+## 1. The harness format
+
+A harness is a directory in a library repository:
+
+```
+harnesses/react-vite/
+  harness.json          the manifest
+  permissions.json      everything it can execute or widen, declared
+  README.md             for people browsing the library (not written anywhere)
+  files/
+    root/               the root part's tree, paths relative to the repository root
+    package/            the package part's tree, paths relative to the package
+  intent/
+    instructions/*.md   neutral instruction sections (adapters place them)
+    rules/*.md          path-scoped rules (front matter: paths)
+    skills/<name>/      Agent Skills directories (SKILL.md and its files)
+    agents/*.md         neutral agent definitions
+    commands/*.md       prompt commands
+    hooks/*.sh          hook scripts the hooks in the manifest call
+  evals/*.json          eval cases (section 9)
+  fixtures/             optional sample repositories the library's CI applies the harness to
+```
+
+`files/` is written as it is (after templating); `intent/` goes through the adapters (section 5).
+
+### 1.1 `harness.json`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | `1` | Format version; the engine refuses a higher one |
+| `id` | `"<namespace>/<name>"` | `public/react-vite`, `acme/nestjs`. Lower-case, `[a-z0-9-]` |
+| `version` | semver | The harness's own version; the library tags `<name>@<version>` |
+| `summary`, `description` | text | English |
+| `stacks` | string[] | Tags for browsing: `react`, `vite`, `typescript` |
+| `engines` | `{ "harnessed": range, "claude-code"?: range }` | Engine range required; a tool range is advice the plan shows |
+| `detect` | detector list | Section 7 |
+| `scope` | `"root" \| "package" \| "both"` | Which parts exist |
+| `params` | `{ name: ParamSpec }` | Section 1.3 |
+| `requires`, `after`, `conflicts`, `overrides` | lists of ids (with ranges in `requires`) | Section 1.4 |
+| `files` | `FileEntry[]` | Every file of `files/`, with its mode; a file not listed is an error at validate |
+| `intent` | `{ instructions, rules, skills, agents, commands, hooks, permissions }` | What the adapters receive; hooks are neutral events (section 5) |
+| `checks` | `{ lint?, typecheck?, test?, build?, format? }` per part | The deterministic gates the harness sets up, as commands; Claudio offers them as the project's verification commands |
+| `dependencies` | per part, per manager | `{ "npm": { "dev": { "@biomejs/biome": "2.3.4" } }, "cargo": {...}, "go": {...} }`: exact versions, no ranges in v1 |
+| `scripts` | `ScriptEntry[]` | Custom scripts with `when: apply \| update \| remove`, each an executable item |
+| `create` | `CreateEntry` | Starter only: the `create-*` command with a pinned version (section 4.5) |
+| `release` | optional | Which release tool the harness configures (`release-please`, `changesets`, `cargo-release`, `goreleaser`) and the keys it owns |
+
+`FileEntry` is `{ path, mode, template?: boolean, when?: Predicate, executable?: boolean }`. `path`
+is the destination relative to the part's root; `template: true` runs the renderer over it (default
+false: bytes copied as they are). `executable` is computed by the engine (section 6.2) and may only
+be declared to make it stricter.
+
+### 1.2 Ownership modes
+
+Every written thing has one mode. The mode decides what apply, update, remove and status do with it.
+
+| Mode | What the harness owns | Apply | Update | Remove | Typical files |
+| --- | --- | --- | --- | --- | --- |
+| `owned` | The whole file | Write it; if the path exists with other content, ask (section 4.1) | Unchanged since base → replace. Edited → three-way merge (base, current, new); a conflict stops the update. Deleted by the team → stays deleted, reported | Delete if unchanged; edited → kept and reported | Hook scripts, a vendored skill, the base config an `extends` stub points at |
+| `section` | One marked block inside a file the team owns | Insert the block (file created if absent) | Three-way merge of the block's content only; the rest of the file is never read into the merge. Both markers gone → deleted by the team, stays deleted. One marker gone or duplicated → stop | Remove the block if unchanged; edited → kept with its markers, reported | `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `README` badges |
+| `extends` | A base config (an `owned` file under `.harnessed/<harness>/`) plus a stub the team owns that extends it | Write the base; seed the stub if absent; if the team's config exists, propose adding the base to its `extends` as a `keys` item | Update the base like `owned`; never touch the stub | Delete the base if unchanged, and remove the `extends` entry only if it is the one the harness added | `biome.json` (`extends`), `tsconfig.json` (`extends`), `eslint.config.*` (an import line, as a `section`) |
+| `seed` | Nothing after it is written | Write if the path is absent; present → kept, reported | Never touched. A path the new version adds is seeded if absent | Kept (the team's). `--seeds` deletes those still unchanged | Starter sources, `src/main.tsx`, a first test, `CHANGELOG.md` |
+| `keys` | Listed key paths (JSON Pointer) in a structured file | Set each key; an existing different value → ask | Per key, three-way on the value: current = base → set new; current = new → nothing; else conflict. Array entries are owned by value (deep-equal to the base entry) | Remove each key or entry whose value still equals the base; edited → kept, reported | `package.json` (`scripts`, `devDependencies`), `.claude/settings.json` (`hooks`, `permissions.deny`), `release-please-config.json` (`packages[path]`), `Cargo.toml` (`[workspace.lints]`) |
+
+`keys` is a fifth mode the owner's list implies: several harnesses share `package.json` and
+`.claude/settings.json`, and neither `section` (JSON has no comments) nor `extends` (neither file
+extends) covers them. It edits in place, keeping the file's other bytes, comments, order and
+indentation (spike S1 picks the format-preserving editor per format: JSON/JSONC, YAML, TOML).
+
+**Section markers** use the file's comment syntax and carry the harness, the section and nothing
+else (versions would make every update touch the marker lines):
+
+```markdown
+<!-- harnessed:begin public/react-vite#instructions -->
+…
+<!-- harnessed:end public/react-vite#instructions -->
+```
+
+`#` comments for YAML, TOML, shell and `.gitignore`; `//` for JS and TS. A format with no comments
+(JSON) cannot hold a section: validate refuses it.
+
+### 1.3 Variables, and no conditionals inside files
+
+- **Parameters** are typed with a small JSON Schema subset: `string` (with `pattern`, `maxLength`),
+  `enum`, `boolean`, `integer`; each with `default` and an English `description`. Answers are
+  recorded in the lock and reused by `update`.
+- **Built-ins** the engine fills: `project.name`, `package.name`, `package.path`, `package.rootRel`
+  (the path from the package back to the root), `pm` (`pnpm`, `npm`, `yarn`, `bun`), `pm.run`
+  (`pnpm`, `npm run`…), `pm.exec`.
+- **One token form, `{{h:name}}`**, replaced only in files marked `template: true`. Anything else
+  passes through untouched, so `${{ github.ref }}` in a workflow and `{{ }}` in Handlebars or JSX are
+  safe. No filters, no expressions, no loops, no sections. An unknown name is an error at validate.
+- **No conditionals inside files.** A file whose content depends on an answer is two files with two
+  `when` predicates. Conditionals make the rendered base depend on the renderer's semantics (the
+  cause of Copier #1170, non-reproducible bases) and turn a data package into a program.
+- **`when` on files, parts and items** is a declarative predicate, no expressions:
+  `{ "param": "ci", "equals": "github" }`, `{ "detected": "biome" }`, `{ "pm": "pnpm" }`, and `all`,
+  `any`, `not` over those.
+- Rendered output and every answer go through the hidden-text check (section 6.4) before anything is
+  written: a parameter must not be a way to smuggle invisible text in.
+
+### 1.4 Dependencies, composition order and conflicts
+
+- `requires: [{ id, range }]` pulls another harness in (the person sees it in the plan and can
+  refuse the whole apply). `after: [id]` is a soft order: if both are applied, this one comes later.
+  `conflicts: [id]` refuses the pair. `overrides: [id]` lets this harness take a claim the other
+  makes (below).
+- The engine sorts the set topologically (requires and after), ties broken by id; a cycle is an
+  error naming the cycle (the dev container Features model).
+- **Claims.** Every `owned`, `seed` and `extends` path, every `section` id and every `keys` pointer is
+  a claim. Two harnesses claiming the same path with `owned`/`seed`, or the same `keys` pointer, is
+  an error at plan time, unless the later one declares `overrides` of the earlier; then the earlier
+  one's claim is dropped from its application and the lock says so. Two `section`s in one file, and
+  `keys` on disjoint pointers in one file, are not conflicts: they are written in composition order.
+- **Instruction budget.** The plan sums the lines every adapter writes into each instruction file
+  (the team's existing text included) and warns past 200 lines per file, the vendor's guidance; the
+  library's CI refuses a harness whose instruction sections exceed 60 lines in all. Contradictions
+  between harnesses are a review concern in the library, not something v1 detects (spike S3 checks
+  whether `/doctor prompt-audit` can run headless; if it can, Claudio adds it as an optional check).
+
+## 2. The lockfile
+
+`harnessed.lock.json` at the repository root, committed, written by the engine only, with sorted
+keys and arrays so a diff shows what changed and two branches rarely conflict on it. No timestamps
+and no people in it: who consented to what is Claudio's record (section 8.4), not the repository's.
+
+```json
+{
+  "lockVersion": 1,
+  "renderer": 1,
+  "applications": [
+    {
+      "harness": "public/react-vite",
+      "version": "1.2.0",
+      "part": "package",
+      "target": "apps/web",
+      "source": {
+        "library": "https://github.com/yeyo11/harnessed-library",
+        "path": "harnesses/react-vite",
+        "commit": "<40-char sha>",
+        "tree": "<git tree sha of the harness directory>"
+      },
+      "params": { "testRunner": "vitest" },
+      "adapters": { "agents-md": "1.0.0", "claude-code": "1.0.0" },
+      "files": [
+        { "path": "apps/web/.claude/hooks/harnessed/react-vite/format.sh", "mode": "owned", "base": "sha256:…", "executable": true }
+      ],
+      "sections": [ { "file": "apps/web/AGENTS.md", "id": "public/react-vite#instructions", "base": "sha256:…" } ],
+      "keys": [ { "file": "apps/web/package.json", "pointer": "/scripts/lint", "base": "sha256:…" } ],
+      "seeds": [ { "path": "apps/web/src/App.test.tsx", "written": "sha256:…" } ],
+      "exec": [ { "id": "script:postapply-format", "hash": "sha256:…" } ]
+    }
+  ],
+  "roots": [ { "harness": "public/react-vite", "for": ["apps/web", "apps/admin"] } ]
+}
+```
+
+- **Bases are re-rendered, never stored.** The base of a file is the harness at `source.commit`,
+  rendered with `params` by renderer `renderer`, through the adapters at the recorded versions. The
+  engine re-renders it, checks the sha256 against `base`, and stops the update if it differs or the
+  commit cannot be fetched (it offers a two-way "adopt" instead: section 4.1). Rendered bases are
+  cached content-addressed under the engine's cache directory, so a second update needs no network.
+  This keeps the repository free of a second copy of every file, keeps the base exact (the hash is
+  the proof) and fails closed when it is not.
+- The renderer and the adapters are versioned; a change to either that alters output bumps its
+  version, and the engine keeps the old versions able to re-render old bases.
+- `roots` counts which package applications share a root part, so the root part is removed with the
+  last one.
+- A lock with a higher `lockVersion` is refused, never rewritten.
+
+## 3. Monorepo targeting
+
+### 3.1 Detecting the workspace
+
+| Ecosystem | Read | Members |
+| --- | --- | --- |
+| pnpm | `pnpm-workspace.yaml` `packages` (globs, `!` exclusions) | Directories with a `package.json` |
+| npm, bun | root `package.json` `workspaces` (array) | Same |
+| yarn | root `package.json` `workspaces` (array, or `{ packages }`) | Same |
+| Cargo | root `Cargo.toml` `[workspace]` `members` and `exclude` (globs) | Directories with a `Cargo.toml` |
+| Go | `go.work` `use` directives | Directories with a `go.mod` |
+
+The package manager is read from `packageManager` in `package.json`, then from the lockfile present
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`). Nx and Turborepo add no members of
+their own (they read the managers' workspaces); `nx.json` and `turbo.json` are detector facts a
+monorepo harness can use. A repository with no workspace has one target, the root, which is then
+both root and package.
+
+### 3.2 Root part and package part
+
+- **Root part:** what exists once per repository: CI workflows, release setup, the root
+  `AGENTS.md`/`CLAUDE.md` sections, the root `.claude/settings.json` keys, shared lint bases, git
+  hooks or local gates.
+- **Package part:** the package's `AGENTS.md` and `CLAUDE.md`, its nested `.claude/skills`,
+  `.claude/rules` with package-relative `paths:`, its config stubs, its `package.json` scripts and
+  dependencies, its starter files.
+- Applying a harness to two packages applies its root part once and records both in `roots`.
+- **Hooks of a package part go to the root settings.** Claude Code reads project settings only at
+  the root it was started in, while a subdirectory's `CLAUDE.md`, rules and skills load on demand.
+  So the `claude-code` adapter lifts a package hook into the root `.claude/settings.json` and wraps
+  its command in a guard that runs only when the edited path is inside the package (spike S2
+  verifies the on-demand loading this relies on against the current CLI).
+- **CI in v1 is the root part's.** A monorepo's workflows run workspace-wide scripts
+  (`pnpm -r lint`, `cargo clippy --workspace`, `go vet ./...` over `go.work`); per-package jobs
+  contributed by package parts are left out of v1.
+
+## 4. Apply, update, remove, status, new
+
+### 4.1 Common rules
+
+- **Never silent, never in the person's checkout.** Every operation that writes computes a **plan**
+  first (pure: rendered files, the diff per file, executable items, warnings, conflicts), then, when
+  confirmed, creates a temporary git worktree at `HEAD`, writes there, makes one commit on a new
+  branch `harnessed/<op>-<name>-<short sha>` (`chore(harness): apply public/react-vite 1.2.0` and so
+  on), removes the worktree and prints the branch and the diff stat. The person merges it or opens a
+  pull request. `--dry-run` stops after the plan. `--here` writes into the current working tree
+  instead (for a project `new` just created, or by choice), still after showing the plan.
+- **The engine's own git runs no repository code:** `-c core.hooksPath=/dev/null` on worktree add
+  and commit, `--no-textconv --no-ext-diff` on every diff (as Claudio already does,
+  [security-model.md](../security-model.md#what-a-repository-can-make-claudio-run)), and
+  `git merge-file`, which runs no merge drivers. The repository's own gates run later, explicitly.
+- **Atomic.** A plan with an unresolved conflict writes nothing and leaves the lock untouched. The
+  person resolves each conflict as an input (`ours`, `theirs`, or a file with the merged text) and
+  runs the operation again: `harnessed update --resolve apps/web/AGENTS.md=ours`. Claudio's screen
+  does the same with buttons. This is the lesson of Copier #2954 and cruft: a failed hunk never
+  advances the record.
+- **The merge touches only claimed paths.** Diffs are computed per claimed file, never over the
+  index, so a large repository cannot push the patch past a limit and lose edits (Copier #2954).
+- **Adopting into an existing repository** is the common case. A path the harness wants to own that
+  already exists with other content is a two-way decision in the plan: `skip` (default: the file
+  stays the team's and the claim is dropped), `replace`, or `adopt` (the team's file becomes the
+  current version and the harness's the base, so the next update merges). For `keys`, an existing
+  different value is the same decision per key.
+- **Local edits are never lost.** No mode writes over a change the team made without a three-way
+  merge, and a merge that cannot be made stops.
+
+### 4.2 `apply`
+
+`harnessed apply <library>/<harness>[@version] [--target apps/web] [--param k=v]`: resolves the
+version (section 6.5), the `requires` closure and the order; renders; runs the adapters; builds the
+plan; asks (or reads the caller's consent, section 6.3); writes; runs the dependency lockfile refresh
+and `when: apply` scripts that were consented, in the worktree; commits; records the lock entry.
+
+### 4.3 `update`
+
+`harnessed update [<harness>] [--to version]`: re-renders the base from the lock (checked by hash),
+renders the new version with the recorded answers (new parameters take their default or are asked),
+then per claim applies the mode's rule (section 1.2). Executable items whose hash changed, and new
+ones, need consent again; unchanged ones do not. Deleted claims (in the old version, not in the new)
+are removed by the `remove` rules. The lock entry is replaced only when the whole plan wrote.
+
+### 4.4 `remove` and `status`
+
+- `harnessed remove <harness> [--target]`: the remove column of section 1.2; `when: remove`
+  scripts with consent; the lock entry goes; what was kept because the team edited it is listed in
+  the commit message and the output, and is the team's from then on.
+- `harnessed status [--fetch]`: read only. Per application: up to date; an update available (only
+  versions past the wait, section 6.5); drift per claim (edited, deleted, markers broken); revoked;
+  **executable content changed since apply** (a hook script edited by hand is shown as a warning,
+  because Claudio's consent covered the old content). `--check` exits non-zero on drift of executable
+  items or a revoked harness, for CI.
+
+### 4.5 `new` and `init`, from a starter
+
+- `harnessed new <harness> <dir>` creates `<dir>` (refused if it exists and is not empty), runs the
+  harness's `create` entry there, then applies the harness with `--here`, then `git init` and a first
+  commit if the `create` step made no repository. `harnessed init <harness>` does the same in the
+  current empty directory.
+- `create` is `{ command: ["pnpm", "create", "@tanstack/start@1.x.y", "{{h:project.name}}", …],
+  network: true }`: an argv (no shell), a **pinned** version (the library refuses `@latest` and
+  ranges), non-interactive flags (spike S4 finds them per stack), and the files it is expected to
+  produce (`expects: ["package.json"]`), checked after it runs. It is always an executable item.
+
+## 5. Adapters
+
+An adapter turns the neutral intent into files with modes; the engine then treats them like any
+`files/` entry. Adapters are part of the engine, versioned, and deterministic.
+
+```ts
+interface Adapter {
+  id: 'agents-md' | 'claude-code';   // later: 'cursor', 'copilot', …
+  version: string;
+  /** Returns the files and keys to write for one part at one target, and what it could not express. */
+  render(intent: Intent, ctx: { part: 'root' | 'package'; target: string; rootRel: string }): {
+    files: FileWrite[];              // path, mode, content
+    keys: KeyWrite[];                // file, pointer, value
+    warnings: { item: string; reason: string }[];
+  };
+}
+```
+
+**The intent** is the vendor-neutral vocabulary: instruction sections; path-scoped rules (`paths`
+globs); skills (Agent Skills directories, portable front matter only: `name`, `description`,
+`license`, `compatibility`, `metadata`, `allowed-tools`); agents (`name`, `description`, prompt,
+`tools` hint, `tier: deep | standard | fast` instead of a model id); commands (a prompt with
+arguments); hooks as neutral events (`after-edit` with globs, `before-stop`, `session-start`,
+`before-shell`) each with a script from `intent/hooks/` and a `blocking` flag; and permissions
+(`deny` command patterns; `allow` only for named commands, never wildcards).
+
+| Intent | `agents-md` | `claude-code` |
+| --- | --- | --- |
+| Instructions | A `section` in `AGENTS.md` at the target | A `section` in `CLAUDE.md` holding `@AGENTS.md` (created if absent; a team's existing `CLAUDE.md` gets the section added) plus Claude-only lines, if any |
+| Path-scoped rules | A "When working on `<glob>`" subsection in the target's `AGENTS.md` | `.claude/rules/harnessed-<name>.md` with `paths:` (`owned`) |
+| Skills | Not written: no cross-tool skills location was verified on 2026-12-22 | `.claude/skills/<name>/` (`owned`) |
+| Agents | Not written | `.claude/agents/<name>.md` (`owned`); `tier` → `opus`/`sonnet`/`haiku` |
+| Commands | Not written | `.claude/commands/<name>.md` (`owned`) |
+| Hooks | Not written; a warning says the gate only runs in CI and local gates | `.claude/hooks/harnessed/<harness>/<script>` (`owned`, executable) and entries in `.claude/settings.json` `hooks.<Event>` (`keys`, by value): `after-edit` → `PostToolUse` on `Edit\|Write`, `before-stop` → `Stop` (exit 2 blocks), `session-start` → `SessionStart`, `before-shell` → `PreToolUse` on `Bash` |
+| Permissions | Not written | `.claude/settings.json` `permissions.deny` and narrow `permissions.allow` (`keys`) |
+
+- Every file and key an adapter writes is a claim like any other (section 1.4).
+- An intent an adapter cannot express is a **warning in the plan**, so the person knows a gate exists
+  only in CI for that tool. Nothing is dropped silently.
+- The `claude-code` adapter never writes `env`, `apiKeyHelper`, `permissions.defaultMode`,
+  `enableAllProjectMcpServers`, `enabledMcpjsonServers`, `.mcp.json`, `enabledPlugins` or
+  `extraKnownMarketplaces` in v1: the first ones are the keys of past CVEs (a repository leaking the
+  API key or starting servers before trust), and MCP servers and plugins are left out of v1
+  (section 12). The engine refuses them even if a harness's `files/` tries to write them.
+- If a person set Claude Code to read both `CLAUDE.md` and `AGENTS.md`
+  (`claude-md-and-agents-md`), the import loads `AGENTS.md` twice; the adapter's documentation says
+  so, and nothing in the repository can change that user setting.
+- A new adapter (Cursor, Copilot) is a new engine release: harnesses do not change, and an `update`
+  with `--adapters +cursor` adds its files to existing applications.
+
+## 6. Security
+
+The engine writes files that run: hooks run in every Claude Code session, CI workflows run on every
+push, scripts and `create-*` CLIs run at apply. **Claude Code in `-p` and SDK sessions treats the
+folder as trusted, so committed hooks run in Claudio's chats with no trust dialog**, and accepting
+the interactive trust dialog starts everything a repository declares ("TrustFall"). The only gate
+between a harness author and the person's machine is the apply step.
+
+### 6.1 The permissions manifest
+
+`permissions.json` lists everything the harness can execute or widen, per part:
+
+```json
+{
+  "hooks":   [{ "event": "before-stop", "script": "intent/hooks/typecheck.sh", "why": "Block the end of a turn while tsc fails" }],
+  "scripts": [{ "id": "postapply-format", "command": ["pnpm", "exec", "biome", "format", "--write", "."], "when": "apply" }],
+  "create":  { "command": ["pnpm", "create", "@tanstack/start@1.x.y"], "network": true },
+  "dependencies": { "npm": ["@biomejs/biome@2.3.4", "vitest@3.2.1"] },
+  "ci": [{ "file": ".github/workflows/ci.yml", "permissions": { "contents": "read" }, "secrets": [], "actions": ["actions/checkout@<sha>"] }],
+  "packageScripts": ["lint", "typecheck", "test"],
+  "settings": ["/hooks/Stop", "/permissions/deny"],
+  "network": ["registry.npmjs.org"]
+}
+```
+
+- **Enforced, not informational.** Validate (in the library's CI and in every plan) computes the
+  executable items from what the harness really writes and fails if one is not declared, or if a
+  declared CI workflow asks for more `permissions` than listed. Third-party actions must be pinned
+  by commit SHA.
+- **Diffed on update.** An update that adds or changes an entry shows it as new and needs consent.
+
+### 6.2 What counts as executable
+
+A rendered item is executable when it is: a hook script or a `hooks` key in tool settings; a file
+under `.github/workflows/`, `.githooks/`, `.husky/`, or a `lefthook.yml`/`.pre-commit-config.yaml`;
+a `package.json` `scripts` key or any lifecycle script name; a file with the executable bit or a
+`#!` line; a `Makefile`, `justfile` or `build.rs`; a `permissions.allow` entry; a dependency added or
+changed; a `scripts` or `create` entry. Everything else is text.
+
+### 6.3 Consent
+
+- Every executable item has an id and a sha256 of its exact content (the file's bytes, the key's
+  value, the argv). A plan has a hash over all of them.
+- **The engine refuses to write or run an executable item whose hash the caller did not accept.**
+  In a terminal, `harnessed` shows each item with its content and asks one by one. Non-interactive,
+  it needs `--accept <id>=<sha256>` per item (as `claude plugin install --accept-command <sha256>`
+  does); there is no "accept all" flag. Text-only items need only the plan confirmation.
+- **Claudio's apply screen is the consent point** (section 10.3): the person sees each item, its
+  content and its `why`, and accepts or refuses it on its own; Claudio passes exactly those hashes.
+  A refused item is not written (a refused hook leaves its script out too; a refused `create` stops
+  `new`).
+- Scripts and `create` run in the temporary worktree, with argv (no shell), a timeout, output
+  captured and shown, and an environment with no credentials: in Claudio through `childEnv`
+  ([security-model.md](../security-model.md#what-a-child-process-inherits)), in the engine through
+  the same rule as an injected `exec` function. Dependency lockfiles are refreshed without running
+  dependency code where the manager allows it (`pnpm install --lockfile-only`, `npm install
+  --package-lock-only`, `cargo generate-lockfile`, `go mod tidy`); where it does not, the install is
+  an executable item with lifecycle scripts disabled.
+
+### 6.4 Hidden text and instruction checks
+
+Every text file of a harness, every rendered output and every answer is refused if it contains
+zero-width characters (U+200B–U+200F, U+2060–U+2064, U+FEFF), bidirectional controls (U+202A–U+202E,
+U+2066–U+2069), tag characters (U+E0000–U+E007F) or other format characters (Unicode category Cf),
+except U+200D inside an emoji sequence. The checks run at validate (library CI), at plan time and at
+apply, because review in a pull request does not show them (Rules File Backdoor, GlassWorm).
+Instruction files also fail validate when they contain an external `@` import, a URL to fetch and
+run, or a command to install something not declared in the manifest.
+
+### 6.5 Pinning, the wait, and revocation
+
+- Applications pin the library's **full commit SHA** and the harness directory's tree SHA; a moved
+  tag or a force-push cannot change an applied harness, and an update is a new pin.
+- **A version is offered only 7 days after it was published** (the merge time CI records in the
+  index). Every attack in the research was live for hours (chalk ~2 h, Nx ~5 h, a trojanized editor
+  extension ~11 h); 7 days covers them with room. `--to <version>` can still name a newer one, with
+  a warning; Claudio shows it as "new, waiting N days" and offers it only through an explicit action.
+  Whether a team's own private library keeps the wait is Q2.
+- **Revocation.** The index carries `revoked: [{ id, versions | commits, reason, advisory }]`.
+  `apply` refuses a revoked version; `status` and Claudio show an applied revoked one as bad with the
+  reason, and offer `remove` or an update. Claudio re-reads the indexes of the libraries in use once
+  a day.
+- The engine is published from GitHub Actions with npm Trusted Publishing and provenance; Claudio
+  pins it to an exact version in its own lockfile, and Renovate-style updates of it go through
+  Claudio's normal review.
+
+## 7. Stack detection and recommendations
+
+`detect` in the manifest is a list of declarative facts, all of which must hold, per target:
+
+```json
+"detect": [
+  { "file": "package.json" },
+  { "dependency": "react" },
+  { "not": { "dependency": "@tanstack/react-start" } },
+  { "not": { "file": "nest-cli.json" } }
+]
+```
+
+Facts: `file` (exists, glob), `dependency` (npm, any dependency kind; `cargo`, `go` module), and
+`workspace` (`pnpm`, `cargo`, `go`…). The engine returns, per target, the matching harnesses with the
+facts that matched, and notes what is already present that a harness would set up (a `biome.json`,
+an existing `AGENTS.md`, a CI workflow), so the plan can say "kept yours" in advance. Claudio shows
+the matches as recommendations with their evidence; no model is involved, so a recommendation is
+reproducible and costs nothing.
+
+## 8. Libraries
+
+### 8.1 Layout and index
+
+```
+harnessed-library/
+  harnesses/<name>/            one harness per directory (section 1)
+  index.json                   generated by CI on merge, never edited by hand
+  CODEOWNERS                   a maintainer per harness directory
+  .github/workflows/           validate, fixtures, index
+```
+
+`index.json`: `{ schema, library: { name, namespace }, harnesses: [{ id, path, summary, stacks,
+detect, maintainers, versions: [{ version, commit, tree, publishedAt, engines, adapters, evalReport? }] }],
+revoked: [...] }`. The namespace of the public library is `public`; a private library declares its
+own, and two libraries with one namespace cannot both be configured. A private library may skip CI:
+`harnessed library index` builds the index locally from its tree.
+
+### 8.2 The public library's review flow
+
+1. A pull request changes one harness directory (CI refuses more than one; a new version must bump
+   `version`).
+2. CI runs `harnessed validate` (schema, claims, permissions completeness, hidden text, instruction
+   budget, pinned `create` and actions), applies the harness to each fixture with `--here`, and runs
+   the harness's own `checks` on the result (the starter must lint, typecheck, test and build).
+3. The eval report (section 9) is attached as `evals/report.json`, produced by a maintainer through
+   Claudio, and CI checks it names the harness's current tree SHA (Q3).
+4. The owner or the directory's maintainer reviews and merges (squash). CI on `main` regenerates
+   `index.json`, records `publishedAt`, and tags `<name>@<version>`.
+5. Revocation is a pull request to `index.json`'s `revoked` list, the only hand edit CI allows.
+
+### 8.3 Private libraries
+
+Any git URL the person's own git can fetch (SSH keys or credential helpers; the engine never asks for
+a credential and never stores one, as Claude Code does for private marketplaces). The same format and
+index. Claudio lists configured libraries in Settings; adding one fetches its index and shows its
+namespace.
+
+### 8.4 Where Claudio keeps what
+
+| What | Where | Why |
+| --- | --- | --- |
+| Configured libraries (URL, namespace, wait) | `harness-libraries.json` in the data dir | A settings-shaped document |
+| Fetched indexes and rendered bases | `<data>/harnessed/cache/`, content-addressed | Derived, disposable |
+| Applications | `harnessed.lock.json` in the repository | The repository is the source of truth; Claudio does not copy it |
+| Consents (who accepted which item hash, for which plan, when) | SQLite table `harness_consents`, rows, with a migration in `packages/core/src/db.ts` | An accumulating record two processes may write |
+| Measurements | The existing eval runs' tables, with the harness ref as a variant (section 9) | Already rows |
+
+## 9. Measuring whether a harness helps
+
+The evidence says context files help little on average (developer-written `AGENTS.md`: +2.4 points,
+not significant; generated ones slightly harmful; cost +20–23 %), help clearly when they carry facts
+the model cannot know, and that deterministic gates (a linter that rejects bad edits) do help. So:
+
+- **Deterministic gates are the main signal.** A harness's eval cases are tasks on a fixture (or the
+  person's project at a pinned commit) whose success is the harness's own `checks` passing after the
+  agent's change, plus the case's expectations in Claudio's existing format (tools, commands, files).
+  No model judge in v1.
+- **Two arms, same tasks:** the base commit without the harness, and the harness branch. Claudio's
+  instruction evals gain a variant kind "git ref", so the arms run through the engine that already
+  exists ([evals.md](../evals.md)): one housekeeping chat per sample in a detached worktree,
+  `--max-budget-usd` per sample, the CLI surface already listed in [cli-surfaces.md](../cli-surfaces.md).
+- **Reported beside success:** cost (the CLI's `total_cost_usd`), steps (tool calls), turns, how
+  often a blocking hook fired and how often the agent recovered after it, and the instruction lines
+  and tokens the harness adds. pass@k over at least 5 samples per case per arm; differences under the
+  noise are shown as "no measurable difference", never as a win.
+- **In the library:** a version enters the reviewed tier and earns "measured" on its card only with a
+  report that shows no regression in gate success against the baseline. Stars do not exist.
+- **In a project:** "Measure" on an applied harness runs the harness's cases (or the project's own
+  evals) on both arms with the person's consent to the cost ceiling. Before and after rates of
+  orchestration verification failures are shown as an observation, labelled as not controlled.
+
+## 10. Claudio
+
+### 10.1 What Claudio adds over the engine
+
+Library browsing; detection per workspace package and recommendations; the plan shown with
+`DiffView` and the permissions beside it; consent item by item; the branch created in a Claudio
+worktree, then merged locally or opened as a change request through the project's code host
+([code-hosts.md](../code-hosts.md)); status and update notices; the harness's `checks` offered as the
+project's verification commands (the person confirms; never automatic); measuring; and the starter
+in the new-project wizard.
+
+Claudio imports `@yeyo11/harnessed` as a library (no shell-out): `detect`, `plan`, `execute`,
+`status`, `libraries`. `execute(plan, { planHash, consents, resolutions, exec })` recomputes the plan,
+refuses if its hash differs from the one the person saw, and uses Claudio's `exec` (with `childEnv`,
+process tracking and the time limits). A new core service `HarnessService` in
+`packages/core/src/harnesses/` wraps it.
+
+### 10.2 The contract
+
+Types in `packages/shared/src/types.ts`, a "harnesses" section: `HarnessLibrary`,
+`HarnessSummary` (from an index entry), `HarnessDetection` (target, matches, evidence),
+`HarnessApplication` (from the lock, with status per claim), `HarnessPlan` (files with mode and
+unified diff text, executable items with id, kind, content, hash and `why`, warnings, conflicts,
+`planHash`), `HarnessConsent`, `HarnessResolution`, `HarnessOperationResult` (branch, commit, kept
+items). Then `pnpm --filter @claudio/api openapi:schemas`.
+
+| Method | Route | What |
+| --- | --- | --- |
+| GET | `/harness-libraries` | Configured libraries |
+| PUT | `/harness-libraries` | Replace the list (person only) |
+| GET | `/harnesses` | Browse: every library's harnesses, filter by stack and text |
+| GET | `/harnesses/:library/:name` | One harness: versions, README, permissions, eval report |
+| GET | `/projects/:id/harnesses` | Applications from the lock, status, detection and recommendations per target |
+| POST | `/projects/:id/harnesses/plan` | `{ op, harness, version?, target?, params?, resolutions? }` → `HarnessPlan` |
+| POST | `/projects/:id/harnesses/execute` | `{ planHash, consents, resolutions }` → `HarnessOperationResult` (person only) |
+| POST | `/projects/new-from-starter` | Starter: the `new` flow inside the wizard (person only) |
+
+Every write route is of the `person` class: a chat's token gets `403`, as for evals and lessons
+([security-model.md](../security-model.md#chat-tokens)); a new section "Harnesses" in
+`security-model.md` says so. Each route gets a summary and tag in `apps/api/src/openapi/routes.ts`
+and a row in [rest-api.md](../rest-api.md).
+
+### 10.3 Screens
+
+| Screen | Where | Design round with references first? |
+| --- | --- | --- |
+| **Harness tab of a project** | A tab `?view=harness` on the project page, beside Recursos, for any project that is a git repository; no module switch. A tree: the root and each workspace package, its applied harnesses with status (up to date, update after the wait, drift, revoked), its recommendations with evidence, and the actions Apply, Update, Remove, Measure | **Yes**: a new screen with a per-package tree and statuses |
+| **Apply review** (plan, diff, consent) | Full page from any Apply/Update/Remove. Left: the files list with mode badges (`FileMap`); centre: `DiffView` per file from the plan's unified text; a list of executable items, each with its content, `why` and an accept control from `packages/ui/src/components/controls`; conflicts with Keep mine / Take the harness's / Edit; the one primary action "Create branch" | **Yes**: per-item consent of executable content is a new pattern, and the most important screen of the plan |
+| **Library** | `/harnesses`, reached from Settings → Extensions (a "Harnesses" row) and from the Harness tab; cards by stack with "measured" and maintainers, a detail with versions, permissions and README | **Yes**: a new browsing page |
+| **Libraries setting** | Settings → Extensions → Harnesses: the list of libraries, add by URL, the wait | No: a settings row in the existing pattern |
+| **Starter in the new-project wizard** | "Where" gains "From a starter"; picking one shows its params and its `create` command for consent; the template step stays (Claudio's configuration) | Light: extend the `NuevoProyecto` reference; a round only if the owner asks |
+| **Measure results** | The existing evals run view with the two arms as variants | No |
+| **Resources tab** | Files an application owns show "from public/react-vite 1.2.0"; editing them stays allowed and the note says the next update merges | No |
+
+Every screen follows [design-system.md](../design-system.md): tokens only, dark first and both
+themes, status colours with words (ok up to date, warn update waiting or drift, bad revoked or a
+failed operation), mono only for paths, ids, hashes and commands, the gradient on the one primary
+action ("Create branch"), and `en`/`es` parity through i18n with the glossary (the Spanish name of the
+tab is the glossary's call in the design round). Before building the three marked screens, the owner
+runs a design round with references (`design-with-references`), and the result is added to
+`docs/design-system/reference/`.
+
+### 10.4 Templates, Resources, the assistant
+
+- **Project templates suggest harnesses.** `software` and `library` show, in the wizard's summary
+  (import) and in the empty Harness tab, the detected recommendations; a template never writes files,
+  a harness never changes Claudio's modules, team or board.
+- **Resources** read the lock to badge owned files (above). The project assistant does not propose
+  harnesses in v1: recommendations are deterministic.
+
+## 11. The one rule
+
+- The engine never talks to an agent. It writes files each vendor documents as its interface
+  (`AGENTS.md`; Claude Code's `CLAUDE.md` with `@` imports, `.claude/rules` with `paths:`,
+  `.claude/skills`, `.claude/agents`, `.claude/commands`, `.claude/settings.json` hooks and
+  permissions), and runs git and the stacks' own CLIs.
+- Claudio reaches Claude Code only to measure, through the instruction evals' existing row in
+  [cli-surfaces.md](../cli-surfaces.md). A new row "Harness files" records which documented files
+  the `claude-code` adapter writes, with the CLI version they were checked against (spike S2), and
+  the CLI canary gains a check that a written rule and a written hook load on the current CLI.
+- No `claude plugin` command is used in v1 (plugins are left out, section 12).
+
+## 12. Left out of v1
+
+- MCP servers (`.mcp.json`) and Claude Code plugins (`enabledPlugins`, marketplaces, vendored
+  `@skills-dir` plugins): the highest-risk keys after hooks, and plugins need a per-clone install.
+- Adapters other than `agents-md` and `claude-code`.
+- Per-package CI jobs; Windows for hook scripts (POSIX `sh` only).
+- Lessons proposed upstream to a team's harness; the assistant proposing harnesses; a model judge in
+  measurements; contradiction detection between harnesses beyond spike S3.
+- Signed indexes (Sigstore) and a hosted index; ranges in `dependencies`.
+- The mesh carrying private libraries between devices.
+
+## 13. The first harnesses
+
+| Harness | Scope | What it carries |
+| --- | --- | --- |
+| `public/monorepo-pnpm` | root | Root `AGENTS.md`/`CLAUDE.md` section (layout, commands, how packages relate), Biome base (`extends`), base `tsconfig` (strict, `noUncheckedIndexedAccess`), CI workflow (install, lint, typecheck, test, build workspace-wide; actions pinned by SHA), release-please manifest mode (`keys` per package path), a `before-stop` typecheck hook, `.gitignore` section |
+| `public/tanstack-start` | both | Starter (`create` pinned), instructions on server functions, routing and loaders that the model may not know, Vitest, Biome and `tsconfig` stubs, `checks`, a skill for adding a route |
+| `public/react-vite` | both | Starter via `create-vite` (pinned, React + TS), instructions, Vitest and Testing Library, Biome, `tsconfig` strict, an `after-edit` format hook, `checks` |
+| `public/nestjs` | both | Starter via the Nest CLI (pinned), instructions (modules, DI, DTO validation), Jest or Vitest per param, Biome, `checks`, a skill for adding a module with tests |
+| `public/rust` | both, Cargo workspace aware | Starter via `cargo new`, `[workspace.lints]` (`keys`), `clippy.toml`, `rustfmt.toml`, CI (fmt, clippy `-D warnings`, test), an `after-edit` `cargo fmt` hook, `checks` |
+| `public/go` | both, `go.work` aware | Starter via `go mod init`, `golangci-lint` config, CI (vet, lint, test with `-race`), an `after-edit` `gofmt` hook, `checks` |
+
+Each carries at most 60 lines of instructions in all, only facts the model lacks or project
+commands (the evidence's recommendation), and eval cases where its gates decide success.
+
+## 14. Spikes (before the build)
+
+| Spike | Question | Model |
+| --- | --- | --- |
+| S1 | A format-preserving editor for JSON/JSONC, YAML and TOML that keeps comments and order on set and delete; if TOML has none good enough, `keys` in TOML is limited to whole tables the harness owns | sonnet |
+| S2 | On the current CLI: `CLAUDE.md` with `@AGENTS.md` loads `AGENTS.md`; a package's `CLAUDE.md`, `.claude/rules` and `.claude/skills` load on demand; project settings hooks are read only from the start directory; a package-guarded `PostToolUse` hook gets the edited path | sonnet |
+| S3 | Can `/doctor prompt-audit` run in `-p` and give a parseable result? | haiku |
+| S4 | Pinned, non-interactive starter commands for TanStack Start, `create-vite`, Nest CLI, `cargo new`, `go mod init`; their output files | sonnet |
+
+## 15. Tasks
+
+Two machines ([the orchestrator's rule](#machines)): this PC is nearly out of disk, so everything
+that installs dependencies, builds, runs `create-*` CLIs or the e2e suite runs on **PC-Rati**. This PC
+takes the spikes that only need the CLI, reviews and the design round. Ownership lists are disjoint;
+merges go one at a time.
+
+### Machines
+
+- **Prerequisite P0 (owner, 10 min):** Node 22, pnpm, Rust (cargo, clippy, rustfmt), Go and
+  golangci-lint on the PATH of PC-Rati's Claudio; create the empty repositories `yeyo11/harnessed`
+  and `yeyo11/harnessed-library`, and an npm Trusted Publisher for `@yeyo11/harnessed`.
+
+### Engine (`yeyo11/harnessed`, PC-Rati)
+
+| Task | What | Owns | Model | Done when |
+| --- | --- | --- | --- | --- |
+| E1 | Format and validate | `src/format/**`, `src/validate/**`, `schema/*.json`, their tests | opus | Manifest, permissions and index JSON Schemas; `validate` refuses: undeclared files, unknown placeholders, sections in JSON, every hidden-text range of 6.4, undeclared executables, instruction sections over budget, unpinned `create` or actions; each refusal has a test |
+| E2 | Renderer, detection, workspaces | `src/render/**`, `src/detect/**`, `src/workspace/**`, tests | sonnet | `{{h:…}}` only, `when` predicates, built-ins; members for pnpm, npm, yarn (both forms), bun, Cargo (members and exclude) and `go.work` on fixtures; detection returns evidence |
+| E3 | Modes, merge, lock | `src/modes/**`, `src/merge/**`, `src/lock/**`, tests | opus | Each mode's apply, update and remove rules of 1.2 with a test per cell; three-way merge through `git merge-file`; keys by value for arrays; base re-render checked by hash, mismatch stops; lock written sorted; a property test: no sequence of local edits and updates loses a local line without a reported conflict |
+| E4 | Operations and git | `src/ops/**`, `src/git/**`, `src/cli/**`, tests | opus | `apply`, `update`, `remove`, `status`, `new`, `init`, `--dry-run`, `--here`, `--resolve`; temporary worktree and branch, one commit, hooks path nulled, no textconv; a conflict writes nothing and leaves the lock byte-identical (tested); composition order, cycles and claim conflicts |
+| E5 | Consent and execution | `src/consent/**`, `src/exec/**`, tests | opus | Item hashes and plan hash; refusal of any executable without an accepted hash (tested per kind of 6.2); argv only, timeout, scrubbed env, injectable `exec`; lockfile-only refresh per manager |
+| E6 | Adapters | `src/adapters/**`, tests | opus | `agents-md` and `claude-code` per the table of section 5, warnings for what is not expressed, forbidden settings keys refused, package hooks lifted with a path guard; golden-file tests |
+| E7 | Libraries | `src/library/**`, tests | sonnet | Fetch by git with the person's credentials, cache, index read and `library index`, 7-day wait from `publishedAt`, revocation, namespaces unique |
+| E8 | Release and docs | `README.md`, `docs/**`, `.github/workflows/**`, `package.json` | sonnet | Trusted Publishing with provenance; README with the format, the modes, the CLI, the security model; `npx @yeyo11/harnessed --help` works from the published package |
+| E9 | Update pull requests (owner, 2026-12-22) | `src/update-pr/**`, `action/**` (a reusable GitHub Action), `templates/gitlab-ci/**`, their tests | opus | `harnessed update --pr` renders the update on a branch and opens or refreshes one pull or merge request per harness through the code host's API (GitHub, GitLab), with the diff, the changelog and the permission changes in its body; a conflict opens it as a draft saying which hunks; executable changes are never applied by the bot: the PR says they wait for a person's consent in Claudio or `harnessed update` locally; the 7-day wait applies; a scheduled workflow file a harness may install (with consent, like any CI change) runs it with the repository's own token |
+
+Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
+context) of consent, execution, hidden text and the adapters' forbidden keys.
+
+### Library (`yeyo11/harnessed-library`, PC-Rati)
+
+| Task | What | Owns | Model | Done when |
+| --- | --- | --- | --- | --- |
+| L1 | Skeleton and CI | `.github/**`, `CODEOWNERS`, `README.md`, `CONTRIBUTING.md`, `fixtures/**` | sonnet | PR CI runs validate, fixtures and checks; one harness per PR; `index.json` generated on merge with `publishedAt` and a tag |
+| L2–L7 | One harness each: `monorepo-pnpm`, `tanstack-start`, `react-vite`, `nestjs`, `rust`, `go` | `harnesses/<name>/**` | sonnet | Validates; starter builds and passes its `checks` in CI; applies cleanly to its fixture and to a monorepo fixture's package; at most 60 instruction lines; 3+ eval cases decided by gates |
+| L8 | Review of L2–L7's instructions | review comments only | opus | Each instruction line is a fact the model lacks or a project command, no README repetition, no contradictions across harnesses |
+
+### Claudio (this repository)
+
+| Task | Machine | What | Owns | Model | Done when |
+| --- | --- | --- | --- | --- | --- |
+| S2, S3 | this PC | Spikes needing only the CLI | `docs/reports/harness-spikes.md` (new) | sonnet, haiku | Each question answered with the CLI version and evidence |
+| D0 | this PC, with the owner | Design round with references for the Harness tab, the apply review and the library | `docs/design-system/reference/*` for those screens | owner + design-with-references | Owner approves the three references |
+| C1 | PC-Rati | Contract, core service, routes | `packages/shared/src/types.ts`, `packages/core/src/harnesses/**` (new), `packages/core/src/db.ts`, `packages/core/src/index.ts`, `apps/api/src/routes/harnesses.ts` (new), `apps/api/src/openapi/*`, `docs/rest-api.md`, `docs/harnesses.md` (new), `docs/security-model.md`, `docs/cli-surfaces.md`, `packages/core/src/cli-canary.ts`, their tests | opus | Routes of 10.2 with `person` class tested (`403` for a chat token); `execute` refuses a changed plan hash; consents as rows; libraries as JSON; the branch made in a Claudio worktree; schemas regenerated |
+| C2 | PC-Rati | Harness tab and apply review | `apps/web/src/pages/home/harness/**` (new), the project's tabs list, `apps/web/src/lib/api/harnesses.ts` (new), a `harness` locale namespace, its stylesheet, `docs/design-system.md`, `docs/design-system/claudio-ds.css` | sonnet (after D0) | Matches D0's references in both themes and on a phone; every executable item needs its own accept; conflicts resolvable; `/ui-review` passes |
+| C3 | PC-Rati | Library page, libraries setting, Resources badges | `apps/web/src/pages/harnesses/**` (new), the Extensions settings group, `apps/web/src/pages/**/resources*` badge only, locale keys | sonnet (after D0) | Browse, filter by stack, detail with permissions and eval report; add a private library by URL; `/ui-review` passes |
+| C4 | PC-Rati | Starter in the wizard, template suggestions, checks as verification | `apps/web/src/pages/projects/new*`, `packages/core/src/project-templates.ts` (suggestions only), `docs/projects.md` | sonnet | A project from a starter in the wizard with consent for `create`; recommendations in the summary; offering `checks` as verification commands needs the person's confirm |
+| C5 | PC-Rati | Measuring | `packages/core/src/evals/**` (a git-ref variant), `docs/evals.md`, tests | opus | Two arms on the same cases; cost, steps, hook fires beside success; "no measurable difference" under the noise |
+| C6 | PC-Rati | The whole path | `e2e/specs/harnesses.spec.mjs` (new), a fixture library repository under `e2e/` | sonnet | Apply with consent to a fixture repo, the branch appears, an update with a local edit merges, an update with a conflict writes nothing; runs through `verify` with `gates: ["e2e"]` |
+
+Order: S1–S4 and D0 first; engine E1–E8 and L1 in parallel with D0; C1 after E4 is published as a
+pre-release; C2 and C3 after D0 and C1; C4 and C5 after C1; C6 last; L2–L7 after E6, L8 after
+them. Haiku is used only for S3 and mechanical fixture regeneration; fable is not used.
+
+## Risks
+
+- **Executable content in a headless CLI** (section 6): mitigated by enforced manifests, per-item
+  consent bound to hashes, forbidden keys and the `status` warning on hand-edited executables; not
+  eliminated.
+- **Merge correctness**: the property test of E3 and atomic plans; a bug here loses a team's work.
+- **No measurable gain**: likely for instructions alone; the plan leans on gates, keeps instructions
+  short and shows "no difference" honestly.
+- **Staleness**: stack harnesses age with frameworks; the wait, pinned starters and evals in CI catch
+  some of it; a harness whose fixtures fail on a scheduled CI run is flagged in the index.
+- **Vendor churn** in `.claude/` semantics: adapters are versioned and the canary checks loading.
+- **Scope**: composition and `keys` are the largest surface; if E3 slips, v1 ships with one harness
+  per target and no `requires`.
+
+## Questions for the owner
+
+| # | Question | Recommended |
+| --- | --- | --- |
+| Q1 | Licence of `harnessed` and of the library's harnesses | **Answered: Apache-2.0 for both**; the repositories exist (`yeyo11/harnessed`, `yeyo11/harnessed-library`) |
+| Q2 | Does a team's own private library keep the 7-day wait? | **Answered:** default 7 days everywhere, with a per-library setting the person may lower to 0 for a library they own |
+| Q3 | Where do library evals run, and who pays? | **Answered:** a maintainer runs them through Claudio on PC-Rati and commits the report; CI only checks it matches the tree, so no Anthropic credential lives in CI |
+| Q4 | Updates: also as automatic pull requests? | **Answered: yes, Renovate-style, in v1** (task E9), besides Claudio and `harnessed status --check` |
+
+## Related
+
+[[cli-surfaces.md]] · [[security-model.md]] · [[projects.md]] · [[assistant.md]] · [[evals.md]] ·
+[[lessons.md]] · [[code-hosts.md]] · [[design-system.md]] · [[plans/instruction-evals.md]] ·
+[[plans/account-configuration-and-project-rules.md]] · [[plans/project-ecosystem.md]] ·
+[[reports/ecc.md]] · [[plans/project-channel.md]]
