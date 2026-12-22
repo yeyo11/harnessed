@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!**/*.md"]
+    "includes": ["**", "!**/*.md", "!docs/spikes"]
   },
   "formatter": {
     "enabled": true,

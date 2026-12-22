@@ -1278,6 +1278,29 @@ holds the bot, `action/` the GitHub Action and the workflow a harness installs, 
   label, assign or request reviewers; a stopped update that *throws* (a base that cannot be
   rendered at all) is reported as failed rather than opened as a notice.
 
+#### What E8 settled (2026-12-22)
+
+- **Release.** `.github/workflows/release.yml` publishes on a `v<version>` tag with npm Trusted
+  Publishing (OpenID Connect, no stored token) and `--provenance`, in a job bound to a GitHub
+  environment named `npm` so the owner can require approval. It refuses a tag that differs from
+  `package.json`'s version or is not on `main`, and a npm older than 11.5.1 (Node 24 ships a newer
+  one). A pre-release tag goes to the `next` dist-tag. It does not publish until the owner does the
+  setup in `docs/releasing.md`; nothing was published or pushed.
+- **CI.** `.github/workflows/ci.yml` runs lint, type check, tests and build on Node 22 and 24, then
+  packs the package and runs `harnessed --help` from the tarball with `npm exec`, which is what
+  `npx @yeyo11/harnessed --help` does. Run locally from a packed tarball it printed the help and the
+  version. pnpm is installed with `npm install --global pnpm@12.30.1` rather than a third-party
+  action (one SHA less to trust); `packageManager` is not set in `package.json` because pnpm 12
+  then wants the lockfile rewritten.
+- **`package.json`:** `publishConfig` (`access: public`, `provenance: true`) and `keywords`.
+- **Departure, outside the task's files:** `biome.json` now excludes `docs/spikes`, whose
+  `.mjs` files failed `pnpm lint` since S1 and would have kept CI red. They are throwaway spike code
+  and are not shipped.
+- **Not done, owner's:** the npm package, the trusted publisher, the `npm` environment and tag
+  protection (`docs/releasing.md`, step by step); confirming the checkout and setup-node SHAs
+  (written without network); filling `RELEASE_COMMIT_SHA`/`RELEASE_VERSION` and pinning the GitLab
+  image by digest, which need a published release.
+
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
 
