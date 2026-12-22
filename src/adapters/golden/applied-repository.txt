@@ -1,0 +1,158 @@
+== .claude/hooks/harnessed/public/web/root/hello.sh (executable)
+echo hello
+
+== .claude/hooks/harnessed/public/web/root/typecheck.sh (executable)
+#!/bin/sh
+pnpm exec tsc --noEmit
+
+== .claude/settings.json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "make check"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR\" && sh './.claude/hooks/harnessed/public/web/root/typecheck.sh' || exit 2"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR\" && sh './.claude/hooks/harnessed/public/web/root/hello.sh' || exit 1"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; cd \"$CLAUDE_PROJECT_DIR/apps/web\" && sh './.claude/hooks/harnessed/public/web/package/guard-shell.sh' || exit 2"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$CLAUDE_PROJECT_DIR\" ] || exit 1; i=$(cat); f=$(printf '%s\\n' \"$i\" | sed -n 's/.*\"file_path\" *: *\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1); r=${f#\"$CLAUDE_PROJECT_DIR/apps/web/\"}; [ -n \"$f\" ] && [ \"$r\" != \"$f\" ] || exit 0; printf '%s\\n' \"$r\" | grep -Eq '^(src/(.*/)?[^/]*\\.(ts|tsx))$' || exit 0; cd \"$CLAUDE_PROJECT_DIR/apps/web\" && printf '%s\\n' \"$i\" | sh './.claude/hooks/harnessed/public/web/package/format.sh' \"$r\" || exit 1"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(curl *)",
+      "Bash(rm -rf *)",
+      "Read(./.env)",
+      "Bash(git push --force)"
+    ],
+    "allow": [
+      "Bash(pnpm test)"
+    ]
+  }
+}
+
+== AGENTS.md
+<!-- harnessed:begin public/web#root-instructions -->
+## Workspace
+
+Run `pnpm -r lint` from the root.
+<!-- harnessed:end public/web#root-instructions -->
+
+== CLAUDE.md
+# Team notes
+
+Ask before deleting migrations.
+
+<!-- harnessed:begin public/web#root-instructions -->
+@AGENTS.md
+<!-- harnessed:end public/web#root-instructions -->
+
+== apps/web/.claude/agents/reviewer.md
+---
+name: reviewer
+description: Reviews a diff for missing tests
+tools: Read, Grep
+model: opus
+---
+
+You review diffs.
+
+== apps/web/.claude/commands/release-notes.md
+---
+description: Draft release notes
+argument-hint: <version>
+---
+
+Draft notes for $ARGUMENTS.
+
+== apps/web/.claude/hooks/harnessed/public/web/package/format.sh (executable)
+pnpm exec biome format --write "$1"
+
+== apps/web/.claude/hooks/harnessed/public/web/package/guard-shell.sh (executable)
+exit 0
+
+== apps/web/.claude/rules/harnessed/public/web/package/style.md
+Prefer named exports.
+
+== apps/web/.claude/rules/harnessed/public/web/package/tests.md
+---
+paths:
+  - "src/**/*.test.ts"
+  - "src/**/*.test.tsx"
+---
+
+Use Testing Library queries by role.
+
+== apps/web/.claude/skills/add-route/SKILL.md
+---
+name: add-route
+description: Add a route with its loader and a test
+allowed-tools: Read, Edit, Bash(pnpm test)
+---
+
+Run `scripts/new-route.sh <name>`.
+
+== apps/web/.claude/skills/add-route/scripts/new-route.sh (executable)
+#!/bin/sh
+echo "$1"
+
+== apps/web/AGENTS.md
+<!-- harnessed:begin public/web#instructions -->
+## @acme/web
+
+Server functions live in `src/server/`.
+
+Test with `pnpm test`.
+
+## When working on `src/**/*.test.ts` or `src/**/*.test.tsx`
+
+Use Testing Library queries by role.
+
+Prefer named exports.
+<!-- harnessed:end public/web#instructions -->
+
+== apps/web/CLAUDE.md
+<!-- harnessed:begin public/web#instructions -->
+@AGENTS.md
+<!-- harnessed:end public/web#instructions -->
