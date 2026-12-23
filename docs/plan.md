@@ -351,7 +351,8 @@ replaced only when the whole plan wrote.
 - `harnessed new <harness> <dir>` creates `<dir>` (refused if it exists and is not empty), runs the
   harness's `create` entry there, then applies the harness with `--here`, then `git init` and a first
   commit if the `create` step made no repository. `harnessed init <harness>` does the same in the
-  current empty directory.
+  current empty directory. A caller without a terminal answers in two calls: `create` first, then
+  `--resume` with the apply's answers (what JSON settled, section 15).
 - `create` is `{ command: ["pnpm", "dlx", "@tanstack/cli@0.73.3", "create", "{{h:project.name}}", …],
   network: true }`: an argv (no shell), a **pinned** version (the library refuses `@latest` and
   ranges), non-interactive flags (spike S4 found them per stack: `docs/spikes/s4-starters.md`), and the
@@ -1360,6 +1361,61 @@ a person could not refuse one hook and keep the rest. No new dependency. Files: 
 - **Not done here:** Claudio's screen and its `HarnessConsent` need the declined ids; the bot
   (`update --pr`) treats an update whose only executable items were declined earlier as ready,
   since nothing new needs consent.
+
+#### What JSON settled (2026-12-23)
+
+Programs (Claudio, a library's CI, scripts) could not read a plan: `apply --dry-run` printed only
+text, and `new` could not be planned before its `create` ran. No new dependency. Files:
+`src/cli/json.ts` (the document), `src/cli/main.ts` and `options.ts` (flags, exit codes),
+`src/ops/declining.ts`, `src/ops/execute.ts` and `starter.ts`, `schema/output.schema.json`, the
+README's "Machine-readable output".
+
+- **One document per run.** `--json` on `apply`, `update`, `remove`, `new` and `init` prints exactly
+  one JSON document on stdout (stderr keeps the library warnings) and never asks, even in a
+  terminal. Its `schema` field is the format's version, `1`; fields may be added within a version,
+  none removed or changed in meaning. `status` is `planned`, `written`, `nothing-to-do`,
+  `needs-answers` (with `needs`: items with no answer, and whether the plan is confirmed),
+  `blocked` (conflicts or a stop), `declined` (`create` declined) or `error` (`error: { code,
+  message }`, codes `usage`, `refused`, `consent`, `plan-changed`, `lock`, `internal`). Usage errors
+  are JSON too (`--json` is looked for before the options parse); `--json` on another command, or
+  on `update --pr`, is a usage error.
+- **The plan** carries `planHash`, each executable item with id, kind, harness, sha256, `why`, the
+  content as shown and its **source**: the exact bytes (UTF-8, or base64 when not text), the value
+  in canonical JSON (TOML dates and big integers in the tagged form the hash uses) or the argv, so
+  a program can check the hash itself; the `links` between items; the writes per file (create,
+  modify or delete, hashes before and after, and the claims writing it with their mode and
+  outcome; with `--diff` the unified diff); decisions, conflicts (a key's three values, a side
+  that is absent left out rather than `null`), stops, scripts, what is already declined, warnings.
+  On a real run, `result`: branch, commit and stat (or `here`), the files written, what was left
+  out, what was kept, each script's output, `unreviewed`.
+- **What declining each item leaves out** (`declining`) is found by planning again with that item
+  declined besides those already declined (`declineEffects`, run by `runOperation` with
+  `explainDeclines` whenever it returns without writing), and comparing: the items gone (the item,
+  a hook's script, the hook entries that run a declined script) and the files then not written or
+  written differently (the lock left out, since it always records the decline). It is exactly what
+  the engine would do, at the cost of one plan per item, paid only with `--json`. An item whose
+  decline the engine refuses (DECLINE's known limit) says `possible: false` with the reason.
+- **`--plan-hash <sha256>`** confirms exactly the plan with that hash, as `--yes` does, so the plan
+  a program read is the plan written; a plan that differs is refused (`PlanChangedError`, code
+  `plan-changed`). It works in text mode too.
+- **`new` in two calls, without an accept-all.** The rest of a starter's plan can only be made over
+  what `create` writes, so: `new --dry-run` (text or JSON) stops before `create` and shows only its
+  item (argv, sha256, the harness `version`, `network`, `expects`) and `next`, the command that runs
+  it; before, a dry run of `new` was not honoured. A `new` that ran `create` but whose apply lacks
+  an answer or the confirmation exits with **status 3** (a fourth exit code beside E4's 0, 1 and 2),
+  printing the plan and in `next` the command that goes on: `new <harness>@<version> <dir>
+  --resume`. **`--resume`** skips `create`, refuses to go on without the version `create` ran from
+  (a newer version offered between the calls would not match it) or when a file `create` promised
+  is missing, then applies with `--here` and makes the first commit as one `new` would. It goes
+  through the same code as a first run, so the package manager and project name, and with them the
+  items and their hashes, are the same; `apply --here` in the new directory was rejected because
+  it reads the package manager and the name its own way and makes no first commit.
+- **Library API:** `declineEffects`, `DeclineEffect`, `PlanChangedError`, `StarterCommand`,
+  `RunOptions.explainDeclines`, `OperationResult.declineEffects`, `NewOptions.dryRun` and `resume`,
+  and the document's types (`OutputDocument`, `PlanJson`…, `OUTPUT_SCHEMA`) from `src/index.ts`.
+- **Not done here:** `status --json` and `library --json`; the bot (`update --pr`) does not use the
+  document. A program that wants the diff of a blocked plan passes `--diff`; the document does not
+  carry whole file contents beyond the items' sources.
 
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.

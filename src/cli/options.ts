@@ -33,6 +33,9 @@ const OPTIONS = {
   name: { type: 'string' },
   maintainer: { type: 'string', multiple: true },
   diff: { type: 'boolean' },
+  json: { type: 'boolean' },
+  resume: { type: 'boolean' },
+  'plan-hash': { type: 'string' },
   pr: { type: 'boolean' },
   host: { type: 'string' },
   repo: { type: 'string' },
@@ -66,6 +69,12 @@ export interface Parsed {
   name?: string;
   maintainers: string[];
   diff: boolean;
+  /** Print one JSON document (schema/output.schema.json) instead of text, and never ask. */
+  json: boolean;
+  /** new, init: `create` already ran into the directory; go on with the apply. */
+  resume: boolean;
+  /** The hash of the plan the caller read: the run is refused if the plan made now differs. */
+  planHash?: string;
   /** update: open or refresh one pull request per harness instead of a local branch. */
   pr: boolean;
   host?: string;
@@ -153,6 +162,8 @@ export function parseOptions(argv: readonly string[]): Parsed {
     offline: v.offline === true,
     maintainers: v.maintainer ?? [],
     diff: v.diff === true,
+    json: v.json === true,
+    resume: v.resume === true,
     pr: v.pr === true,
     help: v.help === true,
   };
@@ -166,6 +177,12 @@ export function parseOptions(argv: readonly string[]): Parsed {
   if (v.base !== undefined) parsed.base = v.base;
   if (v.remote !== undefined) parsed.remote = v.remote;
   if (v['api-url'] !== undefined) parsed.apiUrl = v['api-url'];
+  if (v['plan-hash'] !== undefined) {
+    if (!/^sha256:[0-9a-f]{64}$/.test(v['plan-hash'])) {
+      throw new UsageError(`--plan-hash takes sha256:<64 hex digits>, not "${v['plan-hash']}".`);
+    }
+    parsed.planHash = v['plan-hash'];
+  }
   if (v['wait-days'] !== undefined) {
     const days = Number(v['wait-days']);
     if (!/^\d+$/.test(v['wait-days']) || days > 365) {

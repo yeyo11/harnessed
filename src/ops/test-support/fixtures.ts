@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { git, gitText } from '../../git/git.js';
+import type { Exec } from '../types.js';
 
 const made: string[] = [];
 
@@ -162,3 +163,37 @@ export const APP: Tree = {
   'package.json': json({ name: 'app', private: true, scripts: { test: 'vitest' } }),
   'AGENTS.md': '# App\n\nKeep it simple.\n',
 };
+
+const CREATE = ['pnpm', 'dlx', 'create-thing@1.2.3', '{{h:project.name}}'];
+
+/** A starter whose apply holds one executable item, the package script `lint`. */
+export function linted(): HarnessSpec {
+  return {
+    id: 'public/starter',
+    version: '1.0.0',
+    manifest: {
+      create: {
+        command: CREATE,
+        network: true,
+        expects: ['package.json'],
+        why: 'Makes the project',
+      },
+      files: { root: [{ path: 'package.json', mode: 'keys', keys: ['/scripts/lint'] }] },
+    },
+    permissions: { create: { command: CREATE, network: true }, packageScripts: ['lint'] },
+    files: { 'files/root/package.json': json({ scripts: { lint: 'biome check .' } }) },
+  };
+}
+
+/** Stands in for a create-* CLI that writes `<name>/package.json`; records each argv it ran. */
+export function fakeCreate(): Exec & { runs: string[][] } {
+  const runs: string[][] = [];
+  const exec: Exec = async (request) => {
+    runs.push([...request.argv]);
+    const name = request.argv[3] ?? 'x';
+    await mkdir(join(request.cwd, name), { recursive: true });
+    await writeTree(join(request.cwd, name), { 'package.json': json({ name }) });
+    return { code: 0, signal: null, stdout: 'created', stderr: '', timedOut: false };
+  };
+  return Object.assign(exec, { runs });
+}

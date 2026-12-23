@@ -23,6 +23,7 @@ import {
 import { readBlob } from '../git/tree.js';
 import { bytesEqual } from '../merge/merge-file.js';
 import type { FileChange, FileState } from '../modes/run.js';
+import { type DeclineEffect, declineEffects } from './declining.js';
 import { diskReader, writeChanges } from './files.js';
 import type { ExecutableItem } from './items.js';
 import {
@@ -61,6 +62,12 @@ export interface RunOptions extends Omit<PlanOptions, 'dir'> {
   /** Runs the consented scripts; required when the plan has any. */
   exec?: Exec;
   scriptTimeoutMs?: number;
+  /**
+   * When nothing is written (a dry run, a consent that stops, a plan that cannot be written), also
+   * say what declining each item would leave out (`OperationResult.declineEffects`). Costs one
+   * plan per item.
+   */
+  explainDeclines?: boolean;
 }
 
 export type NotWritten = 'dry-run' | 'not-ok' | 'declined' | 'nothing-to-do';
@@ -85,6 +92,8 @@ export interface OperationResult {
    * for the person to review, never shown item by item. Empty with `--here` (not checked there).
    */
   unreviewed?: string[];
+  /** With `explainDeclines`, when nothing was written: the effect of declining each item. */
+  declineEffects?: DeclineEffect[];
 }
 
 export class ConsentError extends OperationError {
@@ -94,6 +103,13 @@ export class ConsentError extends OperationError {
         .map((item) => `  ${item.id} ${item.hash}`)
         .join('\n')}`,
     );
+  }
+}
+
+/** The plan made now differs from the one whose hash the caller confirmed. */
+export class PlanChangedError extends OperationError {
+  constructor() {
+    super('The plan changed since it was shown; review it again.');
   }
 }
 
@@ -233,19 +249,22 @@ export async function runOperation(
   try {
     let declined = new Set([...(options.declined ?? []), ...(options.consent?.declined ?? [])]);
     let plan = await planOperation(request, { ...options, dir, declined });
-    const notWritten = (reason: NotWritten): OperationResult => ({
-      plan,
-      written: false,
-      reason,
-      scripts: [],
-    });
-    if (options.dryRun === true) return notWritten('dry-run');
+    const notWritten = async (reason: NotWritten): Promise<OperationResult> => {
+      const result: OperationResult = { plan, written: false, reason, scripts: [] };
+      if (options.explainDeclines === true && reason !== 'nothing-to-do') {
+        result.declineEffects = await declineEffects(request, { ...options, dir, declined }, plan);
+      }
+      return result;
+    };
+    if (options.dryRun === true) return await notWritten('dry-run');
     let consent: Consent | false | undefined;
     for (;;) {
-      if (!plan.ok) return notWritten('not-ok');
-      if (plan.writes.length === 0 && plan.scripts.length === 0) return notWritten('nothing-to-do');
+      if (!plan.ok) return await notWritten('not-ok');
+      if (plan.writes.length === 0 && plan.scripts.length === 0) {
+        return await notWritten('nothing-to-do');
+      }
       consent = options.confirm === undefined ? options.consent : await options.confirm(plan);
-      if (consent === undefined || consent === false) return notWritten('declined');
+      if (consent === undefined || consent === false) return await notWritten('declined');
       const more = [...(consent.declined ?? [])].filter((id) => !declined.has(id));
       if (more.length === 0) break;
       // The person declined items of this plan: plan again without them and show that plan.
@@ -259,7 +278,7 @@ export async function runOperation(
       throw error;
     }
     if (consent.planHash !== undefined && consent.planHash !== plan.planHash) {
-      throw new OperationError('The plan changed since it was shown; review it again.');
+      throw new PlanChangedError();
     }
     const refused = refusedItems(plan, consent);
     if (refused.length > 0) throw new ConsentError(refused);

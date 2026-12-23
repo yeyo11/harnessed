@@ -1,4 +1,5 @@
 export { checkConflicts, compositionOrder, type Requested, requiresClosure } from './compose.js';
+export { type DeclineEffect, declineEffects } from './declining.js';
 export { childEnv, spawnExec } from './exec.js';
 export {
   type Consent,
@@ -6,6 +7,7 @@ export {
   commitMessage,
   type NotWritten,
   type OperationResult,
+  PlanChangedError,
   type RunOptions,
   refusedItems,
   runOperation,
@@ -35,7 +37,12 @@ export {
   parseVersion,
   satisfies,
 } from './semver.js';
-export { createProject, type NewOptions, type NewResult } from './starter.js';
+export {
+  createProject,
+  type NewOptions,
+  type NewResult,
+  type StarterCommand,
+} from './starter.js';
 export {
   type ApplicationStatus,
   type ClaimState,
