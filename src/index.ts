@@ -1,4 +1,20 @@
 export * from './adapters/index.js';
+export {
+  type CreateJson,
+  type DecliningJson,
+  type ErrorCode as OutputErrorCode,
+  type ItemJson,
+  type NeedsJson,
+  type NextJson,
+  OUTPUT_SCHEMA,
+  type OutputCommand,
+  type OutputDocument,
+  type OutputStatus,
+  type PlanJson,
+  type ResultJson,
+  type SourceJson,
+  type WriteJson,
+} from './cli/json.js';
 export * from './consent/index.js';
 export {
   DETECTED_FACT_NAMES,
@@ -78,6 +94,8 @@ export {
   compositionOrder,
   createProject,
   type DeclinedItem,
+  type DeclineEffect,
+  declineEffects,
   type Exec,
   type ExecRequest,
   type ExecResult,
@@ -96,6 +114,7 @@ export {
   type OperationPlan,
   type OperationRequest,
   type OperationResult,
+  PlanChangedError,
   type PlannedScript,
   type PlanOptions,
   parseVersion,
@@ -108,6 +127,7 @@ export {
   requiresClosure,
   runOperation,
   type ScriptRun,
+  type StarterCommand,
   type StatusOptions,
   type StatusReport,
   satisfies,

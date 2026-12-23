@@ -8,6 +8,10 @@
  * when the command leaves exactly one directory named after the project, that is the project;
  * otherwise what it wrote is. Either way the result is moved into the destination, so a starter
  * cannot write anywhere else the engine would then treat as the project.
+ *
+ * The rest of the plan can only be made over what `create` wrote, so a caller answering items
+ * without a terminal works in two phases: the first run consents to `create` alone and stops when
+ * the apply's items have no answer; a second run with `resume` skips `create` and goes on.
  */
 
 import { existsSync } from 'node:fs';
@@ -31,8 +35,8 @@ import { commandHash, type ExecutableItem } from './items.js';
 import { coerceAnswers } from './plan.js';
 import { type Exec, type ExecResult, OperationError } from './types.js';
 
-export interface NewOptions extends Omit<RunOptions, 'cwd' | 'here' | 'dryRun' | 'exec'> {
-  /** The project directory: absent, or empty. */
+export interface NewOptions extends Omit<RunOptions, 'cwd' | 'here' | 'exec'> {
+  /** The project directory: absent, or empty (with `resume`: what `create` made there). */
   dir: string;
   harness: string;
   version?: string;
@@ -41,14 +45,38 @@ export interface NewOptions extends Omit<RunOptions, 'cwd' | 'here' | 'dryRun' |
   /** Asked before `create` runs; returns the consent, or `false` to stop. */
   confirmCreate?: (item: ExecutableItem) => Promise<Consent | false>;
   createTimeoutMs?: number;
+  /**
+   * Without `resume`: stop before `create` runs, returning its item (the rest of the plan can only
+   * be made over what it creates). With `resume`: plan the apply and stop, as `apply --dry-run`.
+   */
+  dryRun?: boolean;
+  /**
+   * `create` already ran into `dir` (an earlier `new` stopped for answers): skip it and go on with
+   * the apply and the first commit. Needs the version that ran it, and the files it promised.
+   */
+  resume?: boolean;
+}
+
+/** The starter's `create` as it runs, filled with the answers. */
+export interface StarterCommand {
+  /** The harness version the command comes from; a resumed `new` must name the same one. */
+  version: string;
+  argv: string[];
+  network: boolean;
+  /** The files it must produce, checked after it runs (and before a resume). */
+  expects: string[];
 }
 
 export interface NewResult {
+  /** True when the project exists: made now, or by an earlier run (`resumed`). */
   created: boolean;
-  /** Why the project was not created: no consent was given, or `create` was declined. */
-  reason?: 'declined';
+  /** Why the project was not created: `create` was declined or not consented, or a dry run. */
+  reason?: 'declined' | 'dry-run';
+  /** `create` did not run now: an earlier run made the project. */
+  resumed?: boolean;
   dir: string;
   item: ExecutableItem;
+  starter: StarterCommand;
   create?: ExecResult;
   apply?: OperationResult;
   /** The first commit, when the engine made the repository. */
@@ -69,6 +97,19 @@ async function checkEmpty(dir: string): Promise<void> {
   if ((await readdir(dir)).length > 0) throw new OperationError(`${dir} is not empty.`);
 }
 
+async function checkCreated(dir: string): Promise<void> {
+  let stat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    stat = await lstat(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new OperationError(`${dir} does not exist; --resume goes on after a create that ran.`);
+    }
+    throw error;
+  }
+  if (!stat.isDirectory()) throw new OperationError(`${dir} exists and is not a directory.`);
+}
+
 async function projectRoot(staging: string, name: string): Promise<string> {
   const entries = await readdir(staging);
   if (
@@ -84,7 +125,17 @@ async function projectRoot(staging: string, name: string): Promise<string> {
 /** Creates a project from a starter harness. */
 export async function createProject(options: NewOptions): Promise<NewResult> {
   const dir = resolve(options.dir);
-  await checkEmpty(dir);
+  if (options.resume === true) {
+    // A later version could have been offered since `create` ran; its apply would not match.
+    if (options.version === undefined) {
+      throw new OperationError(
+        `--resume needs the version create ran from: ${options.harness}@<version>.`,
+      );
+    }
+    await checkCreated(dir);
+  } else {
+    await checkEmpty(dir);
+  }
   const loaded = await options.provider.resolve(options.harness, options.version);
   const { manifest } = loaded;
   const create = manifest.create;
@@ -116,19 +167,38 @@ export async function createProject(options: NewOptions): Promise<NewResult> {
     needsConsent: true,
     ...(create.why === undefined ? {} : { why: create.why }),
   };
+  const starter: StarterCommand = {
+    version: manifest.version,
+    argv,
+    network: create.network === true,
+    expects: [...create.expects],
+  };
+  const base = { dir, item, starter };
+
+  if (options.resume === true) {
+    const missing = create.expects.filter((path) => !existsSync(join(dir, path)));
+    if (missing.length > 0) {
+      throw new OperationError(
+        `${dir} does not hold ${missing.join(', ')}, which create makes; --resume goes on after a create that ran.`,
+      );
+    }
+    return applyStarter(options, { ...base, resumed: true }, projectName);
+  }
+  if (options.dryRun === true) return { created: false, reason: 'dry-run', ...base };
   if (options.declined?.has(item.id) === true) {
-    return { created: false, reason: 'declined', dir, item };
+    return { created: false, reason: 'declined', ...base };
   }
   const consent =
     options.confirmCreate === undefined ? options.consent : await options.confirmCreate(item);
-  if (consent === undefined || consent === false)
-    return { created: false, reason: 'declined', dir, item };
+  if (consent === undefined || consent === false) {
+    return { created: false, reason: 'declined', ...base };
+  }
   // Without its `create` there is no project to apply the harness to: declining it stops `new`.
   if (consent.declined?.has(item.id) === true) {
     if (consent.accepted.has(item.id)) {
       throw new OperationError('create is both accepted and declined; give one answer.');
     }
-    return { created: false, reason: 'declined', dir, item };
+    return { created: false, reason: 'declined', ...base };
   }
   if (consent.accepted.get(item.id) !== item.hash) throw new ConsentError([item]);
 
@@ -156,28 +226,38 @@ export async function createProject(options: NewOptions): Promise<NewResult> {
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+  return applyStarter(options, { ...base, create: result }, projectName);
+}
 
+/** The apply into the created project, then the first commit when create made no repository. */
+async function applyStarter(
+  options: NewOptions,
+  partial: Omit<NewResult, 'created'>,
+  projectName: string,
+): Promise<NewResult> {
+  const { dir, item, starter } = partial;
   // `{{h:pm}}` needs a package manager; a starter run without an install has no lockfile yet, so
-  // the manager that ran it is the best evidence left.
+  // the manager that ran it is the best evidence left. A resume reads the same evidence, so it
+  // plans what the first run would have.
   const pm =
     options.pm ??
     detectWorkspace(fsReader(dir)).packageManager ??
-    MANAGERS.find((manager) => manager === argv[0]);
+    MANAGERS.find((manager) => manager === starter.argv[0]);
   const apply = await runOperation(
     {
       op: 'apply',
-      harness: manifest.id,
-      version: manifest.version,
+      harness: item.harness,
+      version: starter.version,
       ...(options.params === undefined ? {} : { params: options.params }),
     },
     { ...options, cwd: dir, here: true, exec: options.exec, ...(pm === undefined ? {} : { pm }) },
   );
-  const out: NewResult = { created: true, dir, item, create: result, apply };
+  const out: NewResult = { ...partial, created: true, apply };
   const applied = apply.written || apply.reason === 'nothing-to-do';
   if (applied && !existsSync(join(dir, '.git'))) {
     out.commit = await initRepository(
       dir,
-      `chore: create ${projectName} from ${manifest.id} ${manifest.version}\n`,
+      `chore: create ${projectName} from ${item.harness} ${starter.version}\n`,
     );
   }
   return out;

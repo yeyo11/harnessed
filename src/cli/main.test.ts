@@ -8,13 +8,16 @@ import {
   cleanup,
   commitAll,
   demo,
+  fakeCreate,
   GUIDE_V2,
   isolateGit,
   json,
+  linted,
   newLibrary,
   newRepo,
   publish,
   read,
+  temp,
 } from '../ops/test-support/fixtures.js';
 import { type Io, main } from './main.js';
 
@@ -209,6 +212,53 @@ describe('cli', () => {
     expect(drift.stdout).toContain(
       'package.json#/scripts/lint (executable: changed since it was accepted)',
     );
+  });
+
+  it('shows create on new --dry-run, and exits 3 when the created project waits for answers', async () => {
+    const library = await newLibrary([linted()]);
+    const exec = fakeCreate();
+    const parent = await temp();
+    const planned = io(parent);
+    planned.exec = exec;
+    expect(
+      await run(['new', 'public/starter', 'app', '--library', library, '--dry-run'], planned),
+    ).toBe(0);
+    expect(planned.stdout).toContain('pnpm dlx create-thing@1.2.3 app');
+    expect(planned.stdout).toContain('Nothing was run.');
+    expect(exec.runs).toEqual([]);
+
+    const hash = /--accept (create=sha256:[0-9a-f]{64})/.exec(planned.stdout)?.[1] ?? '';
+    const created = io(parent);
+    created.exec = exec;
+    expect(
+      await run(['new', 'public/starter', 'app', '--library', library, '--accept', hash], created),
+    ).toBe(3);
+    expect(created.stderr).toContain(
+      `Go on with "harnessed new public/starter@1.0.0 ${join(parent, 'app')} --resume"`,
+    );
+    expect(exec.runs).toHaveLength(1);
+
+    const item = /--accept (package-script:\S+)/.exec(created.stderr)?.[1] ?? '';
+    const done = io(parent);
+    done.exec = exec;
+    expect(
+      await run(
+        [
+          'new',
+          'public/starter@1.0.0',
+          'app',
+          '--resume',
+          '--library',
+          library,
+          '--accept',
+          item,
+          '--yes',
+        ],
+        done,
+      ),
+    ).toBe(0);
+    expect(done.stdout).toContain('with a first commit');
+    expect(exec.runs).toHaveLength(1);
   });
 
   it('validates a harness directory', async () => {

@@ -84,12 +84,67 @@ harnessed library index [dir]                     Write index.json for a library
 | `--decline <id>` | Leave one executable item out, with what only exists for it, and write the rest |
 | `--resolve <x=answer>` | Answer a conflict or a decision on a second run |
 | `--here` | Write into the working tree instead of a new branch |
+| `--json` | `apply`, `update`, `remove`, `new`, `init`: print one JSON document instead of text, and never ask (below) |
+| `--plan-hash <sha256>` | Confirm exactly the plan with this hash, as `--yes` does; refused if the plan made now differs |
+| `--resume` | `new`, `init`: `create` already ran into the directory; go on with the apply |
 | `--fetch`, `--check` | `status`: look for newer versions; exit with 1 on drift of executable content or a revoked version (for CI) |
 
 **Nothing is written into your checkout by surprise.** `apply`, `update` and `remove` build a branch
 in a temporary worktree, make one commit and show the diff. An update with any conflict writes
 nothing and leaves the lock untouched; you resolve conflicts as explicit inputs to a second run.
 `--here` is the opt-in to write in place.
+
+### Machine-readable output
+
+Programs (Claudio, a library's CI, your scripts) read a plan with `--json`: stdout carries exactly
+one JSON document, described by [`schema/output.schema.json`](schema/output.schema.json), which
+ships in the package. Its `schema` field is the format's version (now `1`): fields may be added
+within a version, none is removed or changes meaning, and a program should refuse a higher one.
+With `--json` nothing is asked, even in a terminal; answers come from the flags.
+
+```sh
+harnessed apply public/react-vite --dry-run --json      # status "planned": read the plan
+harnessed apply public/react-vite --json \
+  --accept 'settings-hook:.claude/settings.json#/hooks/Stop=sha256:…' \
+  --decline 'package-script:package.json#/scripts/lint' \
+  --plan-hash sha256:…                                  # status "written": the branch and commit
+```
+
+- **`plan`**: `planHash`; every executable `item` with its `id`, `kind`, `harness`, `sha256`, `why`,
+  its `content` as a person reads it and its `source`, the exact bytes (UTF-8 or base64), value or
+  argv the hash is computed over (sha256 of the bytes, of the value's canonical JSON with keys
+  sorted, of the argv as JSON); its `links` (a hook and its script); and `declining`, what
+  `--decline <id>` would leave out: the items that go with it and the files then not written or
+  written differently, found by planning again with it declined (`possible: false` when it cannot
+  be left out alone). Also the `writes` (path, create/modify/delete, hashes, and the claims with
+  their mode), what is already `declined`, `decisions`, `conflicts`, `stops`, `scripts` and
+  `warnings`.
+- **`status`** and the exit code: `planned`, `written`, `nothing-to-do` (0); `needs-answers` (1,
+  with `needs`: the items without an answer and whether the plan still needs `--yes` or
+  `--plan-hash`); `blocked` by conflicts or a stopped base check (1); `declined` (`create` was
+  declined, 1); `error` (1, or 2 for a usage error) with `error: { code, message }`, where `code` is
+  `usage`, `refused`, `consent`, `plan-changed`, `lock` or `internal`.
+- **`result`**, on a real run: `branch`, `commit` and `stat` (or `here`), the `files` written,
+  what was `leftOut` because it was declined, what was `kept` for you to read, each script's
+  output, and executable content the scripts wrote beyond the plan (`unreviewed`).
+
+**`new` and `init` in two calls.** The plan of a starter can only be made over what its `create`
+command writes, so a program cannot answer everything up front, and there is no accept-all:
+
+1. `harnessed new <harness> <dir> --dry-run --json` prints only the `create` item (its `argv`,
+   `sha256`, `version`, `network` and `expects`) and `next`, the command that runs it. Nothing runs.
+2. `harnessed new <harness>@<version> <dir> --accept create=<sha256> --json` runs `create`, then
+   plans the apply. When an item of that plan has no answer (or the plan is not confirmed), it
+   writes nothing more and **exits with 3**, printing the plan, `needs`, and in `next` the command
+   that goes on.
+3. `harnessed new <harness>@<version> <dir> --resume --accept … --decline … --plan-hash … --json`
+   does not run `create` again (it checks the files `create` promised are there), applies with
+   the answers and makes the first commit, as one `new` would have.
+
+Pass the same `--param`, `--library` and `--pm` options to every call, and the version `create`
+ran from (`--resume` refuses to go on without one). Text mode follows the same steps: `new
+--dry-run` shows `create` and runs nothing, and a `new` stopped for answers exits with 3 and says
+how to go on.
 
 ### The lockfile
 

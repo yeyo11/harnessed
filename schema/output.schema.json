@@ -1,0 +1,506 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yeyo11/harnessed/schema/output.schema.json",
+  "title": "harnessed --json output",
+  "description": "The one JSON document `harnessed apply|update|remove|new|init --json` prints on stdout (README, \"Machine-readable output\"). `schema` is the format's version: a program refuses a higher one than it knows. Fields may be added within a version; none is removed or changes meaning.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "status"],
+  "properties": {
+    "schema": { "const": 1 },
+    "command": {
+      "type": "string",
+      "description": "apply, update, remove, new or init; in an error document, the command as it was typed."
+    },
+    "status": {
+      "enum": [
+        "planned",
+        "written",
+        "nothing-to-do",
+        "needs-answers",
+        "blocked",
+        "declined",
+        "error"
+      ],
+      "description": "planned: a dry run, nothing written (exit 0). written: the operation wrote (exit 0). nothing-to-do (exit 0). needs-answers: nothing written, see `needs` (exit 1; exit 3 from new and init once create ran, see `next`). blocked: conflicts or a stopped base check, see plan.conflicts and plan.stops (exit 1). declined: new or init with create declined, nothing created (exit 1). error: see `error` (exit 1, or 2 for a usage error)."
+    },
+    "plan": { "$ref": "#/$defs/plan" },
+    "result": { "$ref": "#/$defs/result" },
+    "create": { "$ref": "#/$defs/create" },
+    "needs": { "$ref": "#/$defs/needs" },
+    "next": { "$ref": "#/$defs/next" },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["usage", "refused", "consent", "plan-changed", "lock", "internal"],
+          "description": "usage: the command line is wrong. refused: the operation refused (plain English in message). consent: an item's accepted hash does not match. plan-changed: the plan differs from --plan-hash. lock: harnessed.lock.json cannot be read. internal: anything else."
+        },
+        "message": { "type": "string" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": { "required": ["error"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "needs-answers" } } },
+      "then": { "required": ["needs"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "written" } } },
+      "then": { "required": ["plan", "result"] }
+    }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "mode": { "enum": ["owned", "section", "extends", "seed", "keys"] },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "declining": {
+      "type": "object",
+      "description": "What declining this item (with --decline <id>) would leave out, found by planning again with it declined.",
+      "additionalProperties": false,
+      "required": ["possible", "items", "files"],
+      "properties": {
+        "possible": {
+          "type": "boolean",
+          "description": "False when the item cannot be left out alone (reason says why): accept it, or decline the whole operation."
+        },
+        "reason": { "type": "string" },
+        "stops": {
+          "type": "boolean",
+          "description": "Declining it stops the whole command: create stops new."
+        },
+        "items": {
+          "$ref": "#/$defs/strings",
+          "description": "Every item left out with it, itself included (a hook's script, the hook entries that run a declined script)."
+        },
+        "files": {
+          "type": "array",
+          "description": "Files whose writing would change; harnessed.lock.json is left out, it always records a decline.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "effect"],
+            "properties": {
+              "path": { "type": "string" },
+              "effect": {
+                "enum": ["not-written", "changed"],
+                "description": "not-written: the file is left as it is. changed: it is written with other content."
+              }
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "description": "The exact content the item's sha256 is computed over.",
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "A file: sha256 of its bytes (data decoded from encoding).",
+          "additionalProperties": false,
+          "required": ["type", "path", "executable", "encoding", "data"],
+          "properties": {
+            "type": { "const": "file" },
+            "path": { "type": "string" },
+            "executable": { "type": "boolean" },
+            "encoding": { "enum": ["utf8", "base64"] },
+            "data": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A value in a structured file: sha256 of the value's canonical JSON (object keys sorted at every level, no whitespace). With entry, the value is one entry of the array at pointer.",
+          "additionalProperties": false,
+          "required": ["type", "file", "pointer", "entry", "value"],
+          "properties": {
+            "type": { "const": "value" },
+            "file": { "type": "string" },
+            "pointer": { "type": "string" },
+            "entry": { "type": "boolean" },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "description": "A command: sha256 of the argv as compact JSON.",
+          "additionalProperties": false,
+          "required": ["type", "argv"],
+          "properties": {
+            "type": { "const": "command" },
+            "argv": { "$ref": "#/$defs/strings" }
+          }
+        }
+      ]
+    },
+    "item": {
+      "type": "object",
+      "description": "An executable item: answer it with --accept <id>=<sha256> or --decline <id>.",
+      "additionalProperties": false,
+      "required": ["id", "kind", "harness", "sha256", "content", "links"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string" },
+        "harness": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "why": { "type": "string" },
+        "content": { "type": "string", "description": "As a person should read it." },
+        "source": { "$ref": "#/$defs/source" },
+        "links": {
+          "$ref": "#/$defs/strings",
+          "description": "Items that only work together with this one (a hook and its script)."
+        },
+        "declining": { "$ref": "#/$defs/declining" }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "subject",
+        "planHash",
+        "ok",
+        "steps",
+        "items",
+        "declined",
+        "writes",
+        "decisions",
+        "conflicts",
+        "stops",
+        "scripts",
+        "warnings"
+      ],
+      "properties": {
+        "op": { "enum": ["apply", "update", "remove"] },
+        "subject": { "type": "string" },
+        "planHash": {
+          "$ref": "#/$defs/sha256",
+          "description": "Over every item, every file change and the operation: pass it back with --plan-hash to write exactly this plan."
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "False with a conflict or a stop: nothing can be written."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "harness", "part", "target", "warnings"],
+            "properties": {
+              "action": { "enum": ["apply", "update", "remove"] },
+              "harness": { "type": "string" },
+              "part": { "enum": ["root", "package"] },
+              "target": { "type": "string" },
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "warnings": { "$ref": "#/$defs/strings" }
+            }
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/item" },
+          "description": "Every executable item the plan writes or runs; each needs an answer."
+        },
+        "declined": {
+          "type": "array",
+          "description": "Items already left out: declined now, declined earlier with the same content, or only there for a declined item.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "harness", "sha256", "content", "reason"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string" },
+              "harness": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "why": { "type": "string" },
+              "content": { "type": "string" },
+              "reason": { "enum": ["declined", "declined-earlier", "only-for"] },
+              "because": { "type": "string" }
+            }
+          }
+        },
+        "writes": {
+          "type": "array",
+          "description": "Every file the plan changes (also when ok is false, as a preview), with the claims that write it.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "change", "executable", "claims"],
+            "properties": {
+              "path": { "type": "string" },
+              "change": { "enum": ["create", "modify", "delete"] },
+              "executable": { "type": "boolean" },
+              "before": { "$ref": "#/$defs/sha256" },
+              "after": { "$ref": "#/$defs/sha256" },
+              "claims": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["claim", "mode", "harness", "outcome", "detail", "attention"],
+                  "properties": {
+                    "claim": { "type": "string" },
+                    "mode": { "$ref": "#/$defs/mode" },
+                    "harness": { "type": "string" },
+                    "outcome": { "type": "string" },
+                    "detail": { "type": "string" },
+                    "attention": { "type": "boolean" }
+                  }
+                }
+              },
+              "diff": { "type": "string", "description": "With --diff: the unified diff." }
+            }
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "description": "Answered with --resolve <claim>=<option>; the default is taken otherwise.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "claim",
+              "mode",
+              "path",
+              "harness",
+              "detail",
+              "options",
+              "chosen",
+              "defaulted"
+            ],
+            "properties": {
+              "claim": { "type": "string" },
+              "mode": { "$ref": "#/$defs/mode" },
+              "path": { "type": "string" },
+              "harness": { "type": "string" },
+              "detail": { "type": "string" },
+              "options": { "$ref": "#/$defs/strings" },
+              "chosen": { "type": "string" },
+              "defaulted": { "type": "boolean" }
+            }
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "description": "Each must be answered with --resolve <claim>=ours|theirs|@<file>.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "mode", "path", "harness", "kind", "detail", "options"],
+            "properties": {
+              "claim": { "type": "string" },
+              "mode": { "$ref": "#/$defs/mode" },
+              "path": { "type": "string" },
+              "harness": { "type": "string" },
+              "kind": { "enum": ["content", "value", "markers", "structure", "unreadable"] },
+              "detail": { "type": "string" },
+              "options": { "$ref": "#/$defs/strings" },
+              "merged": { "type": "string" },
+              "values": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "base": {}, "current": {}, "next": {} }
+              }
+            }
+          }
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["harness", "part", "target", "reason", "detail"],
+            "properties": {
+              "harness": { "type": "string" },
+              "part": { "enum": ["root", "package"] },
+              "target": { "type": "string" },
+              "reason": { "type": "string" },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "description": "Run after the files are written, in order; each is also an item.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "harness", "argv", "cwd", "sha256"],
+            "properties": {
+              "id": { "type": "string" },
+              "harness": { "type": "string" },
+              "argv": { "$ref": "#/$defs/strings" },
+              "cwd": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "warnings": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["written", "here", "files", "leftOut", "kept", "scripts", "unreviewed"],
+      "properties": {
+        "written": { "type": "boolean" },
+        "here": {
+          "type": "boolean",
+          "description": "Written into the working tree instead of a branch."
+        },
+        "branch": { "type": "string" },
+        "commit": { "type": "string" },
+        "stat": { "type": "string" },
+        "files": {
+          "$ref": "#/$defs/strings",
+          "description": "Every path written, the lock's included."
+        },
+        "leftOut": {
+          "$ref": "#/$defs/strings",
+          "description": "The ids of the items left out because they were declined."
+        },
+        "kept": {
+          "type": "array",
+          "description": "What the person should read: their content kept, a file they deleted left deleted.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "claim", "detail"],
+            "properties": {
+              "path": { "type": "string" },
+              "claim": { "type": "string" },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "harness",
+              "argv",
+              "exitCode",
+              "signal",
+              "timedOut",
+              "stdout",
+              "stderr"
+            ],
+            "properties": {
+              "id": { "type": "string" },
+              "harness": { "type": "string" },
+              "argv": { "$ref": "#/$defs/strings" },
+              "exitCode": { "type": ["integer", "null"] },
+              "signal": { "type": ["string", "null"] },
+              "timedOut": { "type": "boolean" },
+              "stdout": { "type": "string" },
+              "stderr": { "type": "string" }
+            }
+          }
+        },
+        "unreviewed": {
+          "$ref": "#/$defs/strings",
+          "description": "Executable content the scripts wrote beyond the plan, committed for review."
+        },
+        "firstCommit": {
+          "type": "string",
+          "description": "new, init: the first commit the engine made."
+        }
+      }
+    },
+    "create": {
+      "type": "object",
+      "description": "new, init: the starter's create command, an executable item answered with --accept create=<sha256>.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "harness",
+        "version",
+        "sha256",
+        "argv",
+        "content",
+        "network",
+        "expects",
+        "dir",
+        "ran",
+        "resumed",
+        "declining"
+      ],
+      "properties": {
+        "id": { "const": "create" },
+        "kind": { "const": "create" },
+        "harness": { "type": "string" },
+        "version": {
+          "type": "string",
+          "description": "Name it in every later call: <harness>@<version>."
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "argv": { "$ref": "#/$defs/strings" },
+        "content": { "type": "string" },
+        "why": { "type": "string" },
+        "network": { "type": "boolean" },
+        "expects": { "$ref": "#/$defs/strings" },
+        "dir": { "type": "string" },
+        "ran": { "type": "boolean", "description": "create ran in this call." },
+        "resumed": { "type": "boolean", "description": "--resume: an earlier call ran create." },
+        "exitCode": { "type": ["integer", "null"] },
+        "stdout": { "type": "string" },
+        "stderr": { "type": "string" },
+        "declining": { "$ref": "#/$defs/declining" }
+      }
+    },
+    "needs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answers", "confirmation"],
+      "properties": {
+        "answers": {
+          "type": "array",
+          "description": "Items with no answer: --accept <id>=<sha256> or --decline <id>.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "sha256"],
+            "properties": {
+              "id": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "confirmation": {
+          "type": "boolean",
+          "description": "The plan is not confirmed: --yes, or --plan-hash <planHash>."
+        }
+      }
+    },
+    "next": {
+      "type": "object",
+      "description": "new, init: how to go on.",
+      "additionalProperties": false,
+      "required": ["after", "command", "explanation"],
+      "properties": {
+        "after": {
+          "enum": ["create", "apply"],
+          "description": "create: the plan of the apply comes after create runs. apply: the project exists; go on with --resume."
+        },
+        "command": {
+          "$ref": "#/$defs/strings",
+          "description": "The start of the command that goes on; add the same --param, --library and --pm options, and the answers."
+        },
+        "explanation": { "type": "string" }
+      }
+    }
+  }
+}
