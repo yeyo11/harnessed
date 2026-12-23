@@ -77,7 +77,7 @@ harnessed library index [dir]                     Write index.json for a library
 
 | Option | Meaning |
 | --- | --- |
-| `--target <path>` | The workspace package to apply to or remove from (default: the root). Targets come from the workspace definition: pnpm, npm, yarn, bun, Cargo or Go |
+| `--target <path>` | The workspace package to apply to or remove from (default: the root). Targets come from the workspace definition: pnpm, npm, yarn, bun, Cargo or Go. A workspace that lists `.` (for example `packages: ['.']`, a single app) treats the root as a package, so both the root and the package part of a harness apply to it |
 | `--param <name=value>` | An answer to a harness parameter |
 | `--dry-run`, `--diff` | Show the plan, or the full diff, and stop |
 | `--accept <id=sha256>` | Accept one executable item by its id and the hash shown |

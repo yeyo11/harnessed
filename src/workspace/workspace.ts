@@ -6,7 +6,7 @@
 
 import { parse as parseYaml } from 'yaml';
 import type { PackageManager, Part } from '../format/types.js';
-import { expandGlob, matchesGlobOrAncestor, matchGlob } from './glob.js';
+import { expandBraces, expandGlob, matchesGlobOrAncestor, matchGlob } from './glob.js';
 import {
   type ProjectManifest,
   readCargoToml,
@@ -14,12 +14,12 @@ import {
   readGoWorkUses,
   readPackageJson,
 } from './manifests.js';
-import { cleanPath, pathToRoot, type RepoReader } from './reader.js';
+import { cleanPath, joinPath, pathToRoot, type RepoReader } from './reader.js';
 
 export type WorkspaceKind = PackageManager | 'cargo' | 'go';
 
 export interface WorkspaceMember {
-  /** Repository-relative directory. */
+  /** Repository-relative directory; `.` when the definition lists the root itself. */
   path: string;
   /** The manifest's own name; the directory's name when the manifest has none. */
   name: string;
@@ -38,11 +38,14 @@ export interface WorkspaceTarget {
   /** `.` for the root. */
   path: string;
   name: string;
-  /** The parts a harness applies here: the root has `root` (and `package` when nothing else does). */
+  /**
+   * The parts a harness applies here: the root has `root`, and `package` too when no workspace
+   * defines members or one lists `.` as a member.
+   */
   parts: Part[];
   /** The path from the target back to the root, for `package.rootRel`. */
   rootRel: string;
-  /** The definitions that list this directory as a member. */
+  /** The definitions that list this directory as a member (for the root, only by listing `.`). */
   workspaces: WorkspaceKind[];
 }
 
@@ -78,7 +81,11 @@ function basenameOf(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }
 
-/** Directories that match the positive patterns, hold the manifest and no exclusion removes. */
+/**
+ * Directories that match the positive patterns, hold the manifest and no exclusion removes. `.` is
+ * a member like any other when it is listed and holds the manifest: a single app that lists only
+ * itself (what TanStack Start creates) and a root that is also a package among others both mean it.
+ */
 function membersOf(
   reader: RepoReader,
   patterns: string[],
@@ -89,16 +96,25 @@ function membersOf(
 ): WorkspaceMember[] {
   const paths = new Set<string>();
   for (const raw of patterns) {
-    const pattern = cleanPath(raw);
-    if (pattern === undefined || pattern === '.') continue;
-    for (const dir of expandGlob(reader, '.', pattern, 'dir')) {
-      if (dir !== '.' && reader.kindOf(`${dir}/${manifestFile}`) === 'file') paths.add(dir);
+    // Braces first, so `{.,apps/*}` lists the root too.
+    for (const alternative of expandBraces(raw)) {
+      const pattern = cleanPath(alternative);
+      if (pattern === undefined) continue;
+      for (const dir of pattern === '.' ? ['.'] : expandGlob(reader, '.', pattern, 'dir')) {
+        if (reader.kindOf(joinPath(dir, manifestFile)) === 'file') paths.add(dir);
+      }
     }
   }
   return [...paths]
-    .filter((path) => !excluded.some((pattern) => isExcluded(pattern, path)))
+    .filter(
+      (path) =>
+        !excluded.some((pattern) => (pattern === '.' ? path === '.' : isExcluded(pattern, path))),
+    )
     .sort()
-    .map((path) => ({ path, name: nameOf(path) ?? basenameOf(path) }));
+    .map((path) => ({
+      path,
+      name: nameOf(path) ?? (path === '.' ? (reader.rootName ?? 'root') : basenameOf(path)),
+    }));
 }
 
 /** `!pattern` entries are exclusions, in the package managers' lists. */
@@ -181,11 +197,12 @@ export function detectWorkspace(reader: RepoReader): Workspace {
         'Cargo.toml',
         matchesGlobOrAncestor,
         (p) => readCargoToml(reader, p)?.name,
-      ),
+        // A virtual manifest has no [package], so listing `.` in it names no package.
+      ).filter((m) => m.path !== '.' || readCargoToml(reader, '.')?.name !== undefined),
     });
   }
 
-  const uses = readGoWorkUses(reader)?.filter((u) => cleanPath(u) !== '.');
+  const uses = readGoWorkUses(reader);
   if (uses !== undefined && uses.length > 0) {
     definitions.push({
       kind: 'go',
@@ -220,16 +237,19 @@ function rootNameOf(
 }
 
 function targetsOf(definitions: WorkspaceDefinition[], rootName: string): WorkspaceTarget[] {
+  // The root is a package too when nothing else is, or when a definition lists it (`.`).
+  const listing = definitions.filter((d) => d.members.some((m) => m.path === '.'));
   const root: WorkspaceTarget = {
     path: '.',
     name: rootName,
-    parts: definitions.length === 0 ? ['root', 'package'] : ['root'],
+    parts: definitions.length === 0 || listing.length > 0 ? ['root', 'package'] : ['root'],
     rootRel: '.',
-    workspaces: [],
+    workspaces: listing.map((d) => d.kind),
   };
   const members = new Map<string, WorkspaceTarget>();
   for (const definition of definitions) {
     for (const member of definition.members) {
+      if (member.path === '.') continue;
       const known = members.get(member.path);
       if (known === undefined) {
         members.set(member.path, {

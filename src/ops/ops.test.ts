@@ -535,6 +535,38 @@ describe('monorepo', () => {
     expect(lock).toEqual({ applications: [], lockVersion: 1, renderer: 1, roots: [] });
   });
 
+  it('applies both parts to a workspace whose only member is "."', async () => {
+    // A single app (what TanStack Start creates) lists itself: its package part must still land.
+    const library = await newLibrary([
+      {
+        id: 'public/app',
+        version: '1.0.0',
+        scope: 'both',
+        manifest: {
+          files: {
+            root: [{ path: 'docs/app.md', mode: 'owned' }],
+            package: [{ path: 'AGENTS.md', mode: 'section', section: 'app', template: true }],
+          },
+        },
+        files: {
+          'files/root/docs/app.md': 'shared\n',
+          'files/package/AGENTS.md': 'Package {{h:package.name}}.\n',
+        },
+      },
+    ]);
+    const repo = await newRepo({
+      'package.json': json({ name: 'single-app', private: true }),
+      'pnpm-workspace.yaml': "packages:\n  - '.'\n",
+    });
+    const result = await runOperation(
+      { op: 'apply', harness: 'public/app' },
+      { cwd: repo, provider: gitLibrary(library), here: true, confirm: confirmAll },
+    );
+    expect(result.plan.steps.map((s) => `${s.part}@${s.target}`)).toEqual(['root@.', 'package@.']);
+    expect(await read(repo, 'AGENTS.md')).toContain('Package single-app.');
+    expect(await read(repo, 'docs/app.md')).toBe('shared\n');
+  });
+
   it('refuses a package-only harness at the root of a workspace', async () => {
     const library = await newLibrary([
       {
