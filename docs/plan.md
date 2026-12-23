@@ -269,6 +269,15 @@ their own (they read the managers' workspaces); `nx.json` and `turbo.json` are d
 monorepo harness can use. A repository with no workspace has one target, the root, which is then
 both root and package.
 
+**A workspace that lists `.`.** `pnpm-workspace.yaml` `packages: ['.']` (the single app TanStack Start
+creates), `workspaces: ["."]`, Cargo `members = ["."]` and a `go.work` `use .` name the root as a
+member. The same rule holds for every ecosystem: a workspace whose only member is `.` is one package, so
+the root target takes both parts (a harness's scripts and dependencies land in the root `package.json`);
+a workspace that lists `.` among others treats it as both the root and a member, and the root target
+takes both parts there too. `.` is a member only when it holds the ecosystem's manifest (a Cargo virtual
+manifest has no package) and no `!.` removes it; `./`, `./.` and `{.,apps/*}` count as `.`. A workspace
+that does not list `.` leaves the root with the root part only.
+
 ### 3.2 Root part and package part
 
 - **Root part:** what exists once per repository: CI workflows, release setup, the root
@@ -814,10 +823,13 @@ in the package.
   directory is not a monorepo. pnpm reads only its own file; `package.json` `workspaces` is read for
   npm, yarn and bun (named by the package manager, `npm` when unknown) and ignored under pnpm. A
   member is a directory that matches a pattern and holds the ecosystem's manifest (`package.json`,
-  `Cargo.toml`, `go.mod`); `!` entries exclude; Cargo's `exclude` is a path prefix; `go.work` `use .`
-  is the root, not a member. The root is always a target: part `root`, plus `package` when the
-  repository has no workspace (then it is both). A directory two ecosystems list is one target.
-  Cargo's implicit path-dependency members are not followed.
+  `Cargo.toml`, `go.mod`); `!` entries exclude; Cargo's `exclude` is a path prefix. The root is always a
+  target: part `root`, plus `package` when the repository has no workspace or a definition lists `.`
+  (section 3.1: a workspace of `.` alone is one package; `.` among others is root and member, and
+  appears in the definition's members as `.`, never as a second target). This applies to pnpm, npm,
+  yarn, bun, Cargo and `go.work` alike; Cargo needs a `[package]` there. A directory two ecosystems list
+  is one target. Cargo's implicit path-dependency members, and a root `[package]` that Cargo makes a
+  member by itself, are not followed: only an explicit `.` counts.
 - **Package manager:** `packageManager`, then lockfiles in the order pnpm, npm, yarn, bun
   (`bun.lockb` too), then a `pnpm-workspace.yaml`; otherwise unknown, and `{{h:pm}}`, `{{h:pm.run}}`
   and `{{h:pm.exec}}` are errors, never a guess. Commands: `pnpm` / `pnpm exec`, `npm run` /

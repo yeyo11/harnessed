@@ -344,7 +344,7 @@ describe('workspace members', () => {
     expect(ws.targets.map((t) => t.name)).toEqual(['rootpkg', 'm']);
   });
 
-  it('go.work: use directives in both forms, comments, and use . left out', () => {
+  it('go.work: use directives in both forms and comments, with use . as the root', () => {
     const ws = detectWorkspace(
       memoryReader({
         'go.work': [
@@ -369,6 +369,8 @@ describe('workspace members', () => {
       ['svc/api', 'api'],
       ['svc/worker', 'worker'],
     ]);
+    expect(ws.targets[0]).toMatchObject({ parts: ['root', 'package'], workspaces: ['go'] });
+    expect(ws.targets[1]?.parts).toEqual(['package']);
   });
 
   it('lists a directory once when two ecosystems claim it', () => {
@@ -391,6 +393,169 @@ describe('workspace members', () => {
     );
     expect(ws.definitions).toEqual([]);
     expect(paths(ws)).toEqual(['.']);
+  });
+});
+
+describe('a workspace that lists "."', () => {
+  const both = ['root', 'package'];
+
+  it('pnpm: a workspace whose only member is . is one package, root and package part both', () => {
+    // What TanStack Start creates: without the package part the harness's scripts never land.
+    const ws = detectWorkspace(
+      memoryReader({
+        'pnpm-workspace.yaml': "packages:\n  - '.'\n",
+        'package.json': pkg('my-app'),
+      }),
+    );
+    expect(ws.definitions).toEqual([
+      {
+        kind: 'pnpm',
+        file: 'pnpm-workspace.yaml',
+        patterns: ['.'],
+        members: [{ path: '.', name: 'my-app' }],
+      },
+    ]);
+    expect(ws.targets).toEqual([
+      { path: '.', name: 'my-app', parts: both, rootRel: '.', workspaces: ['pnpm'] },
+    ]);
+  });
+
+  it('pnpm: . among other members is the root and a member, listed once', () => {
+    const ws = detectWorkspace(
+      memoryReader({
+        'pnpm-workspace.yaml': "packages:\n  - '.'\n  - 'apps/*'\n",
+        'package.json': pkg('mono'),
+        'apps/web/package.json': pkg('@acme/web'),
+      }),
+    );
+    expect(ws.definitions[0]?.members.map((m) => m.path)).toEqual(['.', 'apps/web']);
+    expect(paths(ws)).toEqual(['.', 'apps/web']);
+    expect(ws.targets[0]).toMatchObject({ parts: both, workspaces: ['pnpm'] });
+    expect(ws.targets[1]).toMatchObject({ parts: ['package'], workspaces: ['pnpm'] });
+  });
+
+  it('pnpm: ./, ./. and a brace list reach the root too', () => {
+    for (const entry of ['./', './.', '{.,apps/*}']) {
+      const ws = detectWorkspace(
+        memoryReader({
+          'pnpm-workspace.yaml': `packages: ['${entry}']\n`,
+          'package.json': pkg('mono'),
+        }),
+      );
+      expect(ws.targets[0]?.parts, entry).toEqual(both);
+    }
+  });
+
+  it('pnpm: . with no package.json is not a member, and !. takes it out', () => {
+    const noManifest = detectWorkspace(
+      memoryReader({
+        'pnpm-workspace.yaml': "packages: ['.', 'apps/*']\n",
+        'apps/web/package.json': pkg('web'),
+      }),
+    );
+    expect(noManifest.targets[0]?.parts).toEqual(['root']);
+    expect(paths(noManifest)).toEqual(['.', 'apps/web']);
+
+    const excluded = detectWorkspace(
+      memoryReader({
+        'pnpm-workspace.yaml': "packages: ['.', 'apps/*', '!.']\n",
+        'package.json': pkg('mono'),
+        'apps/web/package.json': pkg('web'),
+      }),
+    );
+    expect(excluded.targets[0]).toMatchObject({ parts: ['root'], workspaces: [] });
+  });
+
+  it.each([
+    ['npm', 'package-lock.json'],
+    ['yarn', 'yarn.lock'],
+    ['bun', 'bun.lock'],
+  ] as const)('%s: workspaces that lists only . is one package', (kind, lockfile) => {
+    const ws = detectWorkspace(
+      memoryReader({ 'package.json': pkg('app', { workspaces: ['.'] }), [lockfile]: '' }),
+    );
+    expect(ws.definitions.map((d) => [d.kind, d.members.map((m) => m.path)])).toEqual([
+      [kind, ['.']],
+    ]);
+    expect(ws.targets).toEqual([
+      { path: '.', name: 'app', parts: both, rootRel: '.', workspaces: [kind] },
+    ]);
+  });
+
+  it('yarn: the { packages } form may list . among others', () => {
+    const ws = detectWorkspace(
+      memoryReader({
+        'package.json': pkg('mono', { workspaces: { packages: ['.', 'packages/*'] } }),
+        'yarn.lock': '',
+        'packages/a/package.json': pkg('a'),
+      }),
+    );
+    expect(paths(ws)).toEqual(['.', 'packages/a']);
+    expect(ws.targets[0]).toMatchObject({ parts: both, workspaces: ['yarn'] });
+    expect(ws.targets[1]?.parts).toEqual(['package']);
+  });
+
+  it('Cargo: members = ["."] is one package, and . among others is root and member', () => {
+    const only = detectWorkspace(
+      memoryReader({
+        'Cargo.toml': '[package]\nname = "tool"\n[workspace]\nmembers = ["."]\n',
+      }),
+    );
+    expect(only.targets).toEqual([
+      { path: '.', name: 'tool', parts: both, rootRel: '.', workspaces: ['cargo'] },
+    ]);
+
+    const among = detectWorkspace(
+      memoryReader({
+        'Cargo.toml':
+          '[package]\nname = "tool"\n[workspace]\nmembers = [".", "crates/*"]\nexclude = ["crates/old"]\n',
+        'crates/a/Cargo.toml': '[package]\nname = "a"\n',
+        'crates/old/Cargo.toml': '[package]\nname = "old"\n',
+      }),
+    );
+    expect(among.targets.map((t) => [t.path, t.parts])).toEqual([
+      ['.', both],
+      ['crates/a', ['package']],
+    ]);
+  });
+
+  it('Cargo: a virtual manifest has no package, so . is not a member', () => {
+    const ws = detectWorkspace(
+      memoryReader({
+        'Cargo.toml': '[workspace]\nmembers = [".", "crates/*"]\n',
+        'crates/a/Cargo.toml': '[package]\nname = "a"\n',
+      }),
+    );
+    expect(ws.targets[0]?.parts).toEqual(['root']);
+    expect(paths(ws)).toEqual(['.', 'crates/a']);
+  });
+
+  it('go.work: use . alone is one module, root and package part both', () => {
+    const ws = detectWorkspace(
+      memoryReader({ 'go.work': 'go 1.23\nuse .\n', 'go.mod': 'module example.com/app\n' }),
+    );
+    expect(ws.targets).toEqual([
+      {
+        path: '.',
+        name: 'example.com/app',
+        parts: both,
+        rootRel: '.',
+        workspaces: ['go'],
+      },
+    ]);
+  });
+
+  it('keeps each ecosystem apart: a . in one does not turn the others into members', () => {
+    const ws = detectWorkspace(
+      memoryReader({
+        'pnpm-workspace.yaml': "packages: ['.']\n",
+        'package.json': pkg('desk'),
+        'Cargo.toml': '[package]\nname = "desk-rs"\n[workspace]\nmembers = ["crates/*"]\n',
+        'crates/a/Cargo.toml': '[package]\nname = "a"\n',
+      }),
+    );
+    expect(ws.targets[0]).toMatchObject({ parts: both, workspaces: ['pnpm'] });
+    expect(ws.targets[1]).toMatchObject({ path: 'crates/a', workspaces: ['cargo'] });
   });
 });
 
