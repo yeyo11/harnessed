@@ -105,16 +105,54 @@ describe('cli', () => {
     expect(third.stdout).toMatch(/Created branch harnessed\/apply-demo-[0-9a-f]{7}/);
   });
 
-  it('asks item by item in a terminal', async () => {
+  it('asks item by item in a terminal, where no leaves the item out', async () => {
     const library = await newLibrary([demo()]);
     const repo = await newRepo(APP);
-    const declined = io(repo, [false]);
-    expect(await run(['apply', 'public/demo', '--library', library, '--here'], declined)).toBe(1);
-    expect(declined.stderr).toContain('was not accepted');
+    // No to the item, then no to the plan without it.
+    const stopped = io(repo, [false, false]);
+    expect(await run(['apply', 'public/demo', '--library', library, '--here'], stopped)).toBe(1);
+    expect(stopped.stdout).toContain('Left out: package-script:package.json#/scripts/lint.');
+    expect(stopped.stdout).toContain('Declined, so left out (not written, not run):');
+    expect(stopped.stderr).toContain('Nothing was written.');
     expect(await read(repo, 'docs/guide.md')).toBeUndefined();
-    const accepted = io(repo, [true, true]);
-    expect(await run(['apply', 'public/demo', '--library', library, '--here'], accepted)).toBe(0);
+
+    const declined = io(repo, [false, true]);
+    expect(await run(['apply', 'public/demo', '--library', library, '--here'], declined)).toBe(0);
     expect(await read(repo, 'docs/guide.md')).toBeDefined();
+    expect(JSON.parse((await read(repo, 'package.json')) ?? '{}').scripts).toEqual({
+      test: 'vitest',
+    });
+  });
+
+  it('leaves out what --decline names, and stops on an item with no answer', async () => {
+    const library = await newLibrary([demo()]);
+    const repo = await newRepo(APP);
+    const id = 'package-script:package.json#/scripts/lint';
+    const first = io(repo);
+    expect(await run(['apply', 'public/demo', '--library', library], first)).toBe(1);
+    expect(first.stderr).toContain(`--decline ${id}`);
+
+    const second = io(repo);
+    expect(
+      await run(
+        ['apply', 'public/demo', '--library', library, '--decline', id, '--yes', '--here'],
+        second,
+      ),
+    ).toBe(0);
+    expect(second.stdout).toContain(`${id}  (declined)`);
+    expect(await read(repo, 'docs/guide.md')).toBeDefined();
+    expect(await read(repo, 'harnessed.lock.json')).toContain(`"id": "${id}"`);
+  });
+
+  it('refuses --decline with a hash, and an item both accepted and declined', async () => {
+    const at = io();
+    const hash = `sha256:${'0'.repeat(64)}`;
+    expect(await run(['apply', 'public/demo', '--decline', `x=${hash}`], at)).toBe(2);
+    expect(at.stderr).toContain('--decline takes the id of an item, without a hash');
+    expect(await run(['apply', 'public/demo', '--accept', `x=${hash}`, '--decline', 'x'], at)).toBe(
+      2,
+    );
+    expect(at.stderr).toContain('x is both accepted and declined');
   });
 
   it('reports a conflict, then takes the answer from --resolve', async () => {

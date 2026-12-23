@@ -6,6 +6,7 @@ import {
   LOCK_FILE,
   LOCK_VERSION,
   type LockApplication,
+  type LockDeclinedRecord,
   type LockDroppedRecord,
   type LockExecRecord,
   type LockFileRecord,
@@ -175,6 +176,15 @@ function readExecRecord(value: unknown, where: string): LockExecRecord {
   return { id: string(o.id, `${where}.id`), hash: hash(o.hash, `${where}.hash`) };
 }
 
+function readDeclinedRecord(value: unknown, where: string): LockDeclinedRecord {
+  const o = object(value, where, ['id', 'hash', 'onlyFor']);
+  const record: LockDeclinedRecord = {
+    id: string(o.id, `${where}.id`),
+    hash: hash(o.hash, `${where}.hash`),
+  };
+  return withOptional(record, 'onlyFor', optionalString(o.onlyFor, `${where}.onlyFor`));
+}
+
 function readDropped(value: unknown, where: string): LockDroppedRecord {
   const o = object(value, where, ['claim', 'reason', 'by']);
   if (o.reason !== 'skipped' && o.reason !== 'overridden') {
@@ -210,6 +220,7 @@ function readApplication(value: unknown, where: string): LockApplication {
     'seeds',
     'exec',
     'dropped',
+    'declined',
   ]);
   const application: LockApplication = {
     harness: string(o.harness, `${where}.harness`),
@@ -227,6 +238,9 @@ function readApplication(value: unknown, where: string): LockApplication {
   };
   if (o.dropped !== undefined) {
     application.dropped = array(o.dropped, `${where}.dropped`, readDropped);
+  }
+  if (o.declined !== undefined) {
+    application.declined = array(o.declined, `${where}.declined`, readDeclinedRecord);
   }
   return application;
 }
@@ -357,6 +371,11 @@ export function normalizeLock(lock: Lockfile): Lockfile {
         delete normalized.dropped;
       } else {
         normalized.dropped = [...application.dropped].sort(by((d) => d.claim));
+      }
+      if (application.declined === undefined || application.declined.length === 0) {
+        delete normalized.declined;
+      } else {
+        normalized.declined = [...application.declined].sort(by((d) => d.id));
       }
       return normalized;
     })

@@ -8,6 +8,7 @@
 
 import { posix } from 'node:path';
 import { planHash as consentPlanHash } from '../consent/consent.js';
+import { leaveOut } from '../consent/drop.js';
 import {
   type CollectInput,
   type CommandInput,
@@ -30,7 +31,13 @@ import {
   removeRootUser,
   serializeLock,
 } from '../lock/lock.js';
-import { LOCK_FILE, type LockApplication, type Lockfile, type ParamValue } from '../lock/types.js';
+import {
+  LOCK_FILE,
+  type LockApplication,
+  type LockDeclinedRecord,
+  type Lockfile,
+  type ParamValue,
+} from '../lock/types.js';
 import type { MergeOptions } from '../merge/merge-file.js';
 import { type Claim, claimFile, claimId } from '../modes/claims.js';
 import { parseStructured } from '../modes/editors/structured.js';
@@ -120,7 +127,29 @@ export interface PlanOptions {
   pm?: PackageManager;
   /** Answers to decisions and conflicts, by claim id or by path. */
   resolutions?: ReadonlyMap<string, Resolution>;
+  /**
+   * Executable items the person declined, by id: each is left out with what only exists for it,
+   * and the plan holds the rest (docs/plan.md, section 6.3).
+   */
+  declined?: ReadonlySet<string>;
   merge?: MergeOptions;
+}
+
+export interface DeclinedItem {
+  id: string;
+  kind: ExecutableItem['kind'];
+  harness: string;
+  content: string;
+  /** The hash of the content that was declined; the lock keeps it. */
+  hash: Sha256;
+  why?: string;
+  /**
+   * `declined`: the caller declined it. `declined-earlier`: the lock says it was declined with this
+   * same content, so it is not asked again. `only-for`: it only exists for a declined item (a
+   * hook's script), named by `because`.
+   */
+  reason: 'declined' | 'declined-earlier' | 'only-for';
+  because?: string;
 }
 
 export interface PlannedScript {
@@ -165,6 +194,10 @@ export interface OperationPlan {
   warnings: string[];
   /** Every executable item the writes and the scripts hold, each needing its accepted hash. */
   items: ExecutableItem[];
+  /** The items left out because they were declined; nothing of them is written or run. */
+  declined: DeclinedItem[];
+  /** The ids the caller asked to decline when this plan was made, sorted. */
+  declineRequest: string[];
   /** Run after the files are written, in order, each with consent. */
   scripts: PlannedScript[];
   /**
@@ -381,6 +414,20 @@ interface Pending {
   overridden: Map<string, string>;
   /** Defaults for claims taken over from an applied application whose content is unedited. */
   defaults: Map<string, Resolution>;
+  /** The declined items that left something of this application out. */
+  declinedHere?: Set<string>;
+}
+
+/** The base of an applied application, without what the person declined, as it was written. */
+function withoutDeclined(built: Built, app: LockApplication): Built {
+  if (app.declined === undefined || app.declined.length === 0) return built;
+  return {
+    ...built,
+    claims: leaveOut(
+      built.claims,
+      app.declined.map((d) => d.id),
+    ).claims,
+  };
 }
 
 /**
@@ -508,13 +555,14 @@ function scriptsFor(
   loaded: LoadedHarness,
   when: 'apply' | 'update' | 'remove',
   steps: readonly Pending[],
+  leave: ReadonlyMap<string, unknown>,
 ): { scripts: PlannedScript[]; commands: CommandInput[] } {
   const id = loaded.manifest.id;
   const own = steps.filter((s) => s.loaded.manifest.id === id);
   const packageStep = own.find((s) => s.part === 'package');
   const scripts: PlannedScript[] = [];
   for (const entry of loaded.manifest.scripts ?? []) {
-    if (entry.when !== when) continue;
+    if (entry.when !== when || leave.has(`script:${entry.id}`)) continue;
     const part = entry.part ?? (packageStep === undefined ? 'root' : 'package');
     if (!own.some((s) => s.part === part)) continue;
     const cwd = part === 'root' ? '.' : (packageStep?.target.path ?? '.');
@@ -637,6 +685,7 @@ function recordOf(
   step: Pending,
   plan: ApplicationPlan,
   items: readonly Pick<ExecutableItem, 'id' | 'hash'>[],
+  declined: readonly LockDeclinedRecord[],
 ): LockApplication {
   const record = plan.record as NonNullable<ApplicationPlan['record']>;
   const keptOverridden = (step.previous?.dropped ?? []).filter((d) => d.reason === 'overridden');
@@ -661,6 +710,7 @@ function recordOf(
     exec: items.map((item) => ({ id: item.id, hash: item.hash })),
   };
   if (dropped.length > 0) app.dropped = dropped;
+  if (declined.length > 0) app.declined = [...declined];
   return app;
 }
 
@@ -801,7 +851,7 @@ async function pendingSteps(
         let base: Built | undefined;
         try {
           const old = await (cache.get(key) as Promise<LoadedHarness>);
-          base = render(repo, old, app.part, target, app.params, adapters);
+          base = withoutDeclined(render(repo, old, app.part, target, app.params, adapters), app);
         } catch (error) {
           if (!(error instanceof OperationError) || request.adopt !== true) {
             const reason = error instanceof Error ? error.message : String(error);
@@ -904,7 +954,7 @@ async function pendingSteps(
     const target = targetAt(repo, app.target);
     try {
       loaded = await (cache.get(key) as Promise<LoadedHarness>);
-      base = render(repo, loaded, app.part, target, app.params, adapters);
+      base = withoutDeclined(render(repo, loaded, app.part, target, app.params, adapters), app);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw new OperationError(
@@ -931,13 +981,113 @@ async function pendingSteps(
   };
 }
 
-/** Plans an operation over the tree at `options.dir`. Throws {@link OperationError} on refusals. */
+/** Rounds of leaving out before giving up: each round can only add what the last one linked. */
+const MAX_ROUNDS = 8;
+
+function declinedItem(
+  item: ExecItem,
+  plan: OperationPlan,
+  reason: DeclinedItem['reason'],
+  because?: string,
+): DeclinedItem {
+  const out: DeclinedItem = {
+    id: item.id,
+    kind: item.kind,
+    harness: plan.items.find((shown) => shown.id === item.id)?.harness ?? '',
+    content: item.content,
+    hash: item.hash,
+    reason,
+  };
+  if (item.why !== undefined) out.why = item.why;
+  if (because !== undefined) out.because = because;
+  return out;
+}
+
+/**
+ * Plans an operation over the tree at `options.dir`. Throws {@link OperationError} on refusals.
+ *
+ * Declined items are left out by planning again: each round leaves out, from the claims, the items
+ * declined so far (and the hook entries that name a declined script), then reads the items from
+ * what that plan writes. A declined hook takes the scripts only it runs with it. The last round
+ * holds no declined item, so its items, writes and hash are exactly what will be written.
+ */
 export async function planOperation(
   request: OperationRequest,
   options: PlanOptions,
 ): Promise<OperationPlan> {
+  const requested = options.declined ?? new Set<string>();
+  const leave = new Map<string, DeclinedItem>();
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    const { plan, execItems, earlier } = await planRound(request, options, leave);
+    const stuck = execItems.filter((item) => leave.has(item.id));
+    if (stuck.length > 0) {
+      throw new OperationError(
+        `Declining ${stuck.map((item) => item.id).join(', ')} cannot be honoured: leaving out what the harness adds there still changes it (the team or another harness has entries there too). Nothing was planned; accept it instead.`,
+      );
+    }
+    const byId = new Map(execItems.map((item) => [item.id, item]));
+    const fresh: ExecItem[] = [];
+    for (const item of execItems) {
+      const before = earlier.get(item.id);
+      if (requested.has(item.id)) leave.set(item.id, declinedItem(item, plan, 'declined'));
+      // A script left out with its hook follows the hook, below: it is not declined on its own.
+      else if (before?.hash === item.hash && before.onlyFor === undefined) {
+        leave.set(item.id, declinedItem(item, plan, 'declined-earlier'));
+      } else continue;
+      fresh.push(item);
+    }
+    if (fresh.length === 0) {
+      const unmatched = [...requested].filter((id) => !leave.has(id)).sort();
+      return {
+        ...plan,
+        warnings: [
+          ...plan.warnings,
+          ...unmatched.map((id) => `--decline ${id} matched no executable item of this plan.`),
+        ],
+        declined: [...leave.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+        declineRequest: [...requested].sort(),
+      };
+    }
+    // A hook declined takes with it the scripts that no hook still written runs.
+    for (const hook of fresh) {
+      if (hook.kind !== 'settings-hook') continue;
+      for (const id of hook.links) {
+        const script = byId.get(id);
+        if (leave.has(id) || script === undefined || script.source.type !== 'file') continue;
+        if (script.links.every((other) => leave.has(other))) {
+          leave.set(id, declinedItem(script, plan, 'only-for', hook.id));
+        }
+      }
+    }
+  }
+  throw new OperationError('Leaving the declined items out did not settle; nothing was planned.');
+}
+
+async function planRound(
+  request: OperationRequest,
+  options: PlanOptions,
+  leave: ReadonlyMap<string, DeclinedItem>,
+): Promise<{
+  plan: OperationPlan;
+  execItems: ExecItem[];
+  earlier: Map<string, LockDeclinedRecord>;
+}> {
   const repo = await openRepo(options);
   const { pending, subject, slug, warnings } = await pendingSteps(request, repo, options);
+  // What the lock says the person declined before, by the hash of the content they saw.
+  const earlier = new Map<string, LockDeclinedRecord>();
+  for (const step of pending) {
+    if (step.action === 'remove') continue;
+    for (const record of step.previous?.declined ?? []) earlier.set(record.id, record);
+  }
+  if (leave.size > 0) {
+    for (const step of pending) {
+      if (step.action === 'remove') continue;
+      const result = leaveOut(step.built.claims, leave.keys());
+      step.built.claims = result.claims;
+      step.declinedHere = new Set(result.effects.flatMap((effect) => effect.items));
+    }
+  }
   const disk = diskReader(options.dir);
   const overlay = new Overlay(disk);
   const lock = { value: repo.lock };
@@ -955,6 +1105,30 @@ export async function planOperation(
   const scripts: PlannedScript[] = [];
   let next = lock.value;
   const scriptWhen = request.op;
+  // The declined items an application keeps in the lock: those that left out something of its
+  // claims, and its harness's declined scripts on its first step.
+  const firstStep = new Map<string, Pending>();
+  for (const step of pending) {
+    if (step.action !== 'remove' && !firstStep.has(step.loaded.manifest.id)) {
+      firstStep.set(step.loaded.manifest.id, step);
+    }
+  }
+  const declinedRecords = (step: Pending): LockDeclinedRecord[] => {
+    const harness = step.loaded.manifest.id;
+    const ids = new Set(step.declinedHere ?? []);
+    if (firstStep.get(harness) === step) {
+      for (const item of leave.values()) {
+        if (item.id.startsWith('script:') && item.harness === harness) ids.add(item.id);
+      }
+    }
+    return [...ids].flatMap((id): LockDeclinedRecord[] => {
+      const item = leave.get(id);
+      if (item === undefined) return [];
+      const record: LockDeclinedRecord = { id, hash: item.hash };
+      if (item.reason === 'only-for' && item.because !== undefined) record.onlyFor = item.because;
+      return [record];
+    });
+  };
   for (const step of pending) {
     const plan = await planStep(
       step,
@@ -991,7 +1165,7 @@ export async function planOperation(
       step.built.claims.filter((c) => !skipped.has(claimId(c))),
     );
     if (plan.ok) {
-      next = putApplication(next, recordOf(step, plan, held));
+      next = putApplication(next, recordOf(step, plan, held, declinedRecords(step)));
       // A package application of a harness with a root part is one more user of that part.
       const hasRoot = step.loaded.manifest.scope !== 'package';
       if (step.part === 'package' && hasRoot && step.action === 'apply')
@@ -1005,7 +1179,7 @@ export async function planOperation(
     const id = step.loaded.manifest.id;
     if (seen.has(id)) continue;
     seen.add(id);
-    const found = scriptsFor(step.loaded, scriptWhen, pending);
+    const found = scriptsFor(step.loaded, scriptWhen, pending, leave);
     scripts.push(...found.scripts);
     commands.push(...found.commands);
   }
@@ -1079,6 +1253,8 @@ export async function planOperation(
     ),
     warnings: [...warnings, ...steps.flatMap((s) => s.warnings)],
     items,
+    declined: [],
+    declineRequest: [],
     scripts,
     consentInput,
     lock: { before: repo.lockText, after: ok ? after : (repo.lockText ?? '') },
@@ -1088,7 +1264,7 @@ export async function planOperation(
       context: { op: request.op, subject },
     }),
   };
-  return plan;
+  return { plan, execItems, earlier };
 }
 
 /** The claims of an applied application, rendered again from its pin; for `status`. */
@@ -1098,12 +1274,14 @@ export async function renderApplied(
 ): Promise<Claim[]> {
   const repo = await openRepo(options);
   const loaded = await options.provider.load(app.source);
-  return render(
+  const built = render(
     repo,
     loaded,
     app.part,
     targetAt(repo, app.target),
     app.params,
     options.adapters ?? DEFAULT_ADAPTERS,
-  ).claims;
+  );
+  // What the person declined was never written, so it is not compared either.
+  return withoutDeclined(built, app).claims;
 }

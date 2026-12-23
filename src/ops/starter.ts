@@ -45,7 +45,7 @@ export interface NewOptions extends Omit<RunOptions, 'cwd' | 'here' | 'dryRun' |
 
 export interface NewResult {
   created: boolean;
-  /** Why the project was not created. */
+  /** Why the project was not created: no consent was given, or `create` was declined. */
   reason?: 'declined';
   dir: string;
   item: ExecutableItem;
@@ -116,10 +116,20 @@ export async function createProject(options: NewOptions): Promise<NewResult> {
     needsConsent: true,
     ...(create.why === undefined ? {} : { why: create.why }),
   };
+  if (options.declined?.has(item.id) === true) {
+    return { created: false, reason: 'declined', dir, item };
+  }
   const consent =
     options.confirmCreate === undefined ? options.consent : await options.confirmCreate(item);
   if (consent === undefined || consent === false)
     return { created: false, reason: 'declined', dir, item };
+  // Without its `create` there is no project to apply the harness to: declining it stops `new`.
+  if (consent.declined?.has(item.id) === true) {
+    if (consent.accepted.has(item.id)) {
+      throw new OperationError('create is both accepted and declined; give one answer.');
+    }
+    return { created: false, reason: 'declined', dir, item };
+  }
   if (consent.accepted.get(item.id) !== item.hash) throw new ConsentError([item]);
 
   await mkdir(dirname(dir), { recursive: true });

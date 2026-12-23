@@ -17,6 +17,7 @@ export {
   type ApplicationStep,
   type ApplyRequest,
   coerceAnswers,
+  type DeclinedItem,
   type Op,
   type OperationPlan,
   type OperationRequest,

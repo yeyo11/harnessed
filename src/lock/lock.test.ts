@@ -120,6 +120,20 @@ describe('the lockfile', () => {
     ]);
   });
 
+  it('keeps declined items sorted, with the hook a script was left out with', () => {
+    const declined = [
+      { id: 'settings-hook:.claude/settings.json#/hooks/Stop', hash: H('stop') },
+      { id: 'file:.claude/hooks/x.sh', hash: H('x'), onlyFor: 'settings-hook:x#/hooks/Stop' },
+    ];
+    const text = serializeLock(putApplication(emptyLock(1), application({ declined })));
+    expect(parseLock(text).applications[0]?.declined).toEqual([declined[1], declined[0]]);
+    expect(
+      serializeLock(putApplication(emptyLock(1), application({ declined: [] }))),
+    ).not.toContain('declined');
+    const unknown = text.replace('"onlyFor"', '"because"');
+    expect(() => parseLock(unknown)).toThrow(LockError);
+  });
+
   it('refuses a newer lockVersion without touching it', () => {
     expect(() => parseLock('{"lockVersion":2,"renderer":1,"applications":[],"roots":[]}')).toThrow(
       /lockVersion 2, newer than this engine reads \(1\); update harnessed/,

@@ -17,6 +17,7 @@ const OPTIONS = {
   param: { type: 'string', multiple: true },
   resolve: { type: 'string', multiple: true },
   accept: { type: 'string', multiple: true },
+  decline: { type: 'string', multiple: true },
   to: { type: 'string' },
   pm: { type: 'string' },
   'dry-run': { type: 'boolean' },
@@ -48,6 +49,8 @@ export interface Parsed {
   params: Record<string, string>;
   resolutions: Map<string, Resolution>;
   accepted: Map<string, string>;
+  /** Executable items to leave out, by id. */
+  declined: Set<string>;
   to?: string;
   pm?: PackageManager;
   dryRun: boolean;
@@ -124,11 +127,22 @@ export function parseOptions(argv: readonly string[]): Parsed {
     }
     accepted.set(value.slice(0, at), value.slice(at + 1));
   }
+  const declined = new Set<string>();
+  for (const id of v.decline ?? []) {
+    if (id === '' || /^sha256:[0-9a-f]{64}$/.test(id.slice(id.lastIndexOf('=') + 1))) {
+      throw new UsageError(`--decline takes the id of an item, without a hash, not "${id}".`);
+    }
+    if (accepted.has(id)) {
+      throw new UsageError(`${id} is both accepted and declined; give one answer.`);
+    }
+    declined.add(id);
+  }
   const parsed: Parsed = {
     positionals: values.positionals,
     params: Object.fromEntries(pairs(v.param, 'param')),
     resolutions: new Map((v.resolve ?? []).map(resolution)),
     accepted,
+    declined,
     dryRun: v['dry-run'] === true,
     here: v.here === true,
     yes: v.yes === true,

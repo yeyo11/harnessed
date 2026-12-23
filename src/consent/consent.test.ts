@@ -6,6 +6,7 @@ import type { Claim } from '../modes/claims.js';
 import type { FileChange } from '../modes/run.js';
 import {
   assertConsented,
+  assertDistinct,
   ConsentError,
   consentsFrom,
   describeItem,
@@ -16,7 +17,7 @@ import {
   reviewConsent,
   verifiedHash,
 } from './consent.js';
-import { dropRefused } from './drop.js';
+import { dropRefused, leaveOut } from './drop.js';
 import {
   collectItems,
   commandItem,
@@ -837,5 +838,116 @@ describe('leaving refused items out', () => {
       changes: [write('.husky/pre-commit', 'x\n', { executable: true })],
     });
     expect(dropRefused([seed, agents], refused).claims).toEqual([agents]);
+  });
+});
+
+describe('leaving declined items out by id', () => {
+  const script = '.claude/hooks/harnessed/x/tsc.sh';
+  const other = '.claude/hooks/harnessed/x/fmt.sh';
+  const entry = (path: string) => ({
+    hooks: [{ type: 'command', command: `"$CLAUDE_PROJECT_DIR"/${path}` }],
+  });
+  const owned = (path: string): Claim => ({
+    mode: 'owned',
+    path,
+    content: encode('pnpm tsc\n'),
+    executable: true,
+  });
+  const stop: Claim = {
+    mode: 'keys',
+    file: '.claude/settings.json',
+    pointer: '/hooks/Stop',
+    value: [entry(script), entry(other)],
+  };
+  const post: Claim = {
+    mode: 'keys',
+    file: '.claude/settings.json',
+    pointer: '/hooks/PostToolUse',
+    value: [{ matcher: 'Edit|Write', ...entry(other) }],
+  };
+  const deps: Claim = {
+    mode: 'keys',
+    file: 'package.json',
+    pointer: '/devDependencies',
+    value: { vitest: '3.2.1', '@biomejs/biome': '2.3.4' },
+  };
+  const vitest: Claim = {
+    mode: 'keys',
+    file: 'package.json',
+    pointer: '/devDependencies/vitest',
+    value: '3.2.1',
+  };
+  const allow: Claim = {
+    mode: 'keys',
+    file: '.claude/settings.json',
+    pointer: '/permissions/allow',
+    value: ['Bash(pnpm test)', 'Bash(pnpm lint)'],
+  };
+
+  it('leaves out a declined script and the hook entries that run it, and keeps the rest', () => {
+    const result = leaveOut([owned(script), owned(other), stop, post], [`file:${script}`]);
+    expect(result.claims).toEqual([owned(other), { ...stop, value: [entry(other)] }, post]);
+    expect(result.effects.map((e) => [e.claim, e.effect, e.items])).toEqual([
+      [script, 'left-out', [`file:${script}`]],
+      ['.claude/settings.json#/hooks/Stop', 'trimmed', [`file:${script}`]],
+    ]);
+  });
+
+  it('drops a hook claim emptied by leaving its only script out', () => {
+    const lonely: Claim = { ...stop, value: [entry(script)] };
+    expect(leaveOut([owned(script), lonely], [`file:${script}`]).claims).toEqual([]);
+  });
+
+  it('leaves out a declined hook event whole', () => {
+    const result = leaveOut([stop, post], ['settings-hook:.claude/settings.json#/hooks/Stop']);
+    expect(result.claims).toEqual([post]);
+  });
+
+  it('leaves out a declined dependency, as its own claim or as a member of the group', () => {
+    const id = 'dependency:package.json#/devDependencies/vitest';
+    expect(leaveOut([vitest], [id]).claims).toEqual([]);
+    expect(leaveOut([deps], [id]).claims).toEqual([
+      { ...deps, value: { '@biomejs/biome': '2.3.4' } },
+    ]);
+  });
+
+  it('trims one declined allow rule, and leaves commands and unknown ids alone', () => {
+    const result = leaveOut(
+      [allow, vitest],
+      [
+        'allow-rule:.claude/settings.json#Bash(pnpm lint)',
+        'script:postapply',
+        'create',
+        'dependency:other/package.json#/dependencies/x',
+      ],
+    );
+    expect(result.claims).toEqual([{ ...allow, value: ['Bash(pnpm test)'] }, vitest]);
+  });
+
+  it('gives the same claims for the same ids, so a base rendered again matches the lock', () => {
+    const ids = [`file:${script}`, 'dependency:package.json#/devDependencies/vitest'];
+    const claims = [owned(script), owned(other), stop, post, deps];
+    expect(leaveOut(claims, ids)).toEqual(leaveOut(structuredClone(claims), [...ids].reverse()));
+  });
+});
+
+describe('the gate and declined items', () => {
+  const change = write('Makefile', 'all:\n');
+  const [item] = collectItems({ changes: [change] });
+
+  it('never writes a declined item, even one accepted', () => {
+    expect(item).toBeDefined();
+    const accepted = accept(item === undefined ? [] : [item]);
+    expect(() => guardWrites({ changes: [change] }, accepted, new Set(['file:Makefile']))).toThrow(
+      /declined[\s\S]*file:Makefile/,
+    );
+    expect(guardWrites({ changes: [change] }, accepted, new Set(['file:Other']))).toHaveLength(1);
+  });
+
+  it('refuses an item both accepted and declined', () => {
+    expect(() => assertDistinct(new Map([['create', sha256('a')]]), ['create'])).toThrow(
+      /both accepted and declined/,
+    );
+    expect(() => assertDistinct(new Map([['create', sha256('a')]]), ['script:x'])).not.toThrow();
   });
 });

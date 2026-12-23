@@ -4,12 +4,12 @@
  * then holds only accepted items, which {@link guardWrites} checks before writing.
  */
 
-import { pointerWithin } from '../format/executables.js';
+import { isToolSettingsFile, pointerWithin } from '../format/executables.js';
 import { valuesEqual } from '../lock/hash.js';
 import { type Claim, claimId } from '../modes/claims.js';
 import { isRecord } from '../modes/editors/structured.js';
 import { pointerSegments } from '../validate/modes.js';
-import type { ExecItem } from './items.js';
+import { type ExecItem, settingsValueNames } from './items.js';
 
 export interface DropEffect {
   claim: string;
@@ -85,6 +85,18 @@ function isEmpty(value: unknown): boolean {
 }
 
 /**
+ * What leaving an item out needs to know of it: its id and where its content is written. An
+ * {@link ExecItem} is one; {@link leaveOut} makes them from ids alone.
+ */
+export interface DropTarget {
+  id: string;
+  source:
+    | { type: 'file'; path: string }
+    | { type: 'value'; path: string; pointer: string; value?: unknown; entry: boolean }
+    | { type: 'command' };
+}
+
+/**
  * The claims without the refused items. A file item, or any item inside a file written whole or
  * by section, leaves out every claim on that file; an item inside a `keys` value leaves out the
  * claim, or only the refused member or array entry when the claim owns a parent of it. In an
@@ -93,7 +105,7 @@ function isEmpty(value: unknown): boolean {
  */
 export function dropRefused(
   claims: readonly Claim[],
-  refused: readonly ExecItem[],
+  refused: readonly (ExecItem | DropTarget)[],
   options: { base?: readonly Claim[] } = {},
 ): DropResult {
   const base = new Map((options.base ?? []).map((claim) => [claimId(claim), claim]));
@@ -155,4 +167,123 @@ export function dropRefused(
     }
   }
   return { claims: out, effects };
+}
+
+/** Ids of items that are commands: leaving one out touches no claim. */
+const COMMAND_ID = /^(script:|install:|create$)/;
+
+/**
+ * Where an item id writes, read against the files the claims write: `file:<path>`,
+ * `<kind>:<file>#<pointer>`, or `allow-rule:<file>#<rule>` for one allow rule. Ids are matched
+ * against known files rather than split, since a path or a pointer may hold `#`.
+ */
+function targetOf(id: string, files: ReadonlySet<string>): DropTarget | undefined {
+  if (COMMAND_ID.test(id)) return undefined;
+  if (id.startsWith('file:')) return { id, source: { type: 'file', path: id.slice(5) } };
+  const colon = id.indexOf(':');
+  if (colon === -1) return undefined;
+  const kind = id.slice(0, colon);
+  const rest = id.slice(colon + 1);
+  let file: string | undefined;
+  for (const candidate of files) {
+    if (rest.startsWith(`${candidate}#`) && candidate.length > (file?.length ?? -1)) {
+      file = candidate;
+    }
+  }
+  if (file === undefined) return undefined;
+  const label = rest.slice(file.length + 1);
+  if (kind === 'allow-rule') {
+    const pointer = isToolSettingsFile(file) ? '/permissions/allow' : '/allowed-tools';
+    return { id, source: { type: 'value', path: file, pointer, value: label, entry: true } };
+  }
+  if (!label.startsWith('/')) return undefined;
+  return { id, source: { type: 'value', path: file, pointer: label, entry: false } };
+}
+
+/** The lists in a tool settings value whose entries run a command: hooks and allow rules. */
+function commandLists(pointer: string, value: unknown): string[][] {
+  if (pointer.startsWith('/hooks/') && Array.isArray(value)) return [[]];
+  if (pointer === '/permissions/allow' && Array.isArray(value)) return [[]];
+  if (pointer === '/hooks' && isRecord(value)) {
+    return Object.keys(value)
+      .filter((event) => Array.isArray(value[event]))
+      .map((event) => [event]);
+  }
+  if (pointer === '/permissions' && isRecord(value) && Array.isArray(value.allow)) {
+    return [['allow']];
+  }
+  return [];
+}
+
+/**
+ * Takes out of tool settings claims the hook entries and allow rules that name a file left out,
+ * so no hook runs a script that is not written: what only exists for a declined script goes too.
+ */
+function dropNaming(claims: readonly Claim[], files: readonly DropTarget[]): DropResult {
+  const out: Claim[] = [];
+  const effects: DropEffect[] = [];
+  for (const claim of claims) {
+    if (claim.mode !== 'keys' || files.length === 0 || !isToolSettingsFile(claim.file)) {
+      out.push(claim);
+      continue;
+    }
+    let value: unknown;
+    const causes = new Set<string>();
+    for (const segments of commandLists(claim.pointer, claim.value)) {
+      const list = walk(claim.value, segments);
+      if (!Array.isArray(list)) continue;
+      const kept = list.filter((entry: unknown) => {
+        const naming = files.filter(
+          (target) =>
+            target.source.type === 'file' &&
+            settingsValueNames(claim.file, entry, target.source.path),
+        );
+        for (const target of naming) causes.add(target.id);
+        return naming.length === 0;
+      });
+      if (kept.length === list.length) continue;
+      value ??= structuredClone(claim.value);
+      if (segments.length === 0) value = kept;
+      else {
+        const parent = walk(value, segments.slice(0, -1));
+        const key = segments[segments.length - 1];
+        if (isRecord(parent) && key !== undefined) parent[key] = kept;
+      }
+    }
+    if (value === undefined) {
+      out.push(claim);
+      continue;
+    }
+    const id = claimId(claim);
+    if (isEmpty(value) || (isRecord(value) && Object.values(value).every(isEmpty))) {
+      effects.push({ claim: id, effect: 'left-out', items: [...causes] });
+    } else {
+      out.push({ ...claim, value });
+      effects.push({ claim: id, effect: 'trimmed', items: [...causes] });
+    }
+  }
+  return { claims: out, effects };
+}
+
+/**
+ * The claims without the items of `ids`, from the ids alone, so the same result comes from the
+ * claims rendered now and from the base rendered again for an update: a declined item, and what
+ * only exists for it (a hook entry or an allow rule that names a declined script), is left out.
+ * Unlike {@link dropRefused} in an update, nothing keeps its previous version: a base rendered
+ * again from its pin could not reproduce it (docs/plan.md, section 2).
+ */
+export function leaveOut(claims: readonly Claim[], ids: Iterable<string>): DropResult {
+  const files = new Set(claims.flatMap(claimFiles));
+  const targets = [...new Set(ids)].flatMap((id) => {
+    const target = targetOf(id, files);
+    return target === undefined ? [] : [target];
+  });
+  // The items themselves first, so each declined item that left something out is named in the
+  // effects (the lock keeps those ids); then what only named a declined script.
+  const dropped = dropRefused(claims, targets);
+  const named = dropNaming(
+    dropped.claims,
+    targets.filter((target) => target.source.type === 'file'),
+  );
+  return { claims: named.claims, effects: [...dropped.effects, ...named.effects] };
 }

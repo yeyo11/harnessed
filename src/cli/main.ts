@@ -52,10 +52,13 @@ Options:
   --resolve <x=answer>   Answer a decision or a conflict, by path or claim id: ours, theirs,
                          skip, replace, adopt, or @<file> with the merged content (repeatable)
   --accept <id=sha256>   Accept one executable item, by its id and the hash shown (repeatable)
+  --decline <id>         Leave out one executable item, and what only exists for it (a hook's
+                         script), and write the rest; declining create stops new (repeatable)
   --dry-run              Show the plan and stop
   --here                 Write into the working tree instead of a new branch
   --diff                 Show the full diff of the plan
-  --yes                  Confirm the plan without asking (executable items still need --accept)
+  --yes                  Confirm the plan without asking (executable items still need --accept
+                         or --decline)
   --to <version>         update: the version to update to (default: the latest)
   --adopt                update: when the applied version cannot be rendered again, adopt the
                          current files instead of stopping
@@ -158,37 +161,64 @@ async function providerFor(parsed: Parsed, io: Io, fetchNow = true): Promise<Har
   });
 }
 
-/** Collects the consent: `--accept` first, then, in a terminal, one question per item left. */
+/** What the person answered so far, kept across the plans one command shows. */
+interface Answers {
+  accepted: Map<string, string>;
+  declined: Set<string>;
+}
+
+function answersFrom(parsed: Parsed): Answers {
+  return { accepted: new Map(parsed.accepted), declined: new Set(parsed.declined) };
+}
+
+/**
+ * Collects the consent: `--accept` and `--decline` first, then, in a terminal, one question per
+ * item left, where "no" declines the item. Without a terminal an item with no answer stops it.
+ */
 async function consentFor(
   items: readonly ExecutableItem[],
-  parsed: Parsed,
   io: Io,
+  answers: Answers,
 ): Promise<Consent | false> {
-  const accepted = new Map(parsed.accepted);
-  const missing = items.filter((item) => item.needsConsent && accepted.get(item.id) !== item.hash);
-  if (missing.length === 0) return { accepted };
-  if (io.ask === undefined) {
+  const missing = items.filter(
+    (item) =>
+      item.needsConsent &&
+      answers.accepted.get(item.id) !== item.hash &&
+      !answers.declined.has(item.id),
+  );
+  if (missing.length > 0 && io.ask === undefined) {
     io.err(
-      `Nothing was written. These executable items need your consent; after reading them above, accept each one with:\n${missing
-        .map((item) => `  --accept ${item.id}=${item.hash}`)
+      `Nothing was written. These executable items need an answer; after reading them above, accept each one, or leave it out, with:\n${missing
+        .map((item) => `  --accept ${item.id}=${item.hash}\n  --decline ${item.id}`)
         .join('\n')}\n`,
     );
     return false;
   }
   for (const item of missing) {
     io.out(`${describeItem(item)}\n`);
-    if (!(await io.ask(`Accept ${item.id}?`))) {
-      io.err(`Nothing was written: ${item.id} was not accepted.\n`);
-      return false;
+    if (await (io.ask as NonNullable<Io['ask']>)(`Accept ${item.id}?`)) {
+      answers.accepted.set(item.id, item.hash);
+    } else {
+      answers.declined.add(item.id);
+      io.out(`Left out: ${item.id}.\n`);
     }
-    accepted.set(item.id, item.hash);
   }
-  return { accepted };
+  return { accepted: new Map(answers.accepted), declined: new Set(answers.declined) };
 }
 
-async function confirmPlan(plan: OperationPlan, parsed: Parsed, io: Io): Promise<Consent | false> {
-  const consent = await consentFor(plan.items, parsed, io);
+async function confirmPlan(
+  plan: OperationPlan,
+  parsed: Parsed,
+  io: Io,
+  answers: Answers,
+): Promise<Consent | false> {
+  const consent = await consentFor(plan.items, io, answers);
   if (consent === false) return false;
+  // Items declined just now are still in this plan: the operation plans again without them and
+  // shows that plan, which is the one to confirm.
+  if ([...(consent.declined ?? [])].some((id) => !plan.declineRequest.includes(id))) {
+    return consent;
+  }
   if (parsed.yes) return { ...consent, planHash: plan.planHash };
   if (io.ask === undefined) {
     io.err('Nothing was written: confirm the plan with --yes.\n');
@@ -237,11 +267,13 @@ function request(command: string, parsed: Parsed): OperationRequest {
 async function operation(command: string, parsed: Parsed, io: Io): Promise<number> {
   const req = request(command, parsed);
   let shown: OperationPlan | undefined;
+  const answers = answersFrom(parsed);
   const result = await runOperation(req, {
     cwd: io.cwd,
     provider: await providerFor(parsed, io),
     adapters: DEFAULT_ADAPTERS,
     resolutions: parsed.resolutions,
+    declined: parsed.declined,
     here: parsed.here,
     dryRun: parsed.dryRun,
     exec: spawnExec,
@@ -249,7 +281,7 @@ async function operation(command: string, parsed: Parsed, io: Io): Promise<numbe
     confirm: async (plan) => {
       shown = plan;
       io.out(await formatPlan(plan, parsed.diff));
-      return confirmPlan(plan, parsed, io);
+      return confirmPlan(plan, parsed, io, answers);
     },
   });
   if (shown === undefined) io.out(await formatPlan(result.plan, parsed.diff));
@@ -276,6 +308,7 @@ async function starter(command: string, parsed: Parsed, io: Io): Promise<number>
   const dir = command === 'new' ? parsed.positionals[1] : '.';
   if (dir === undefined)
     throw new UsageError('new needs a directory: harnessed new <harness> <dir>.');
+  const answers = answersFrom(parsed);
   const result = await createProject({
     dir: resolve(io.cwd, dir),
     harness: ref.id,
@@ -284,18 +317,24 @@ async function starter(command: string, parsed: Parsed, io: Io): Promise<number>
     provider: await providerFor(parsed, io),
     adapters: DEFAULT_ADAPTERS,
     resolutions: parsed.resolutions,
+    declined: parsed.declined,
     exec: spawnExec,
     ...(parsed.pm === undefined ? {} : { pm: parsed.pm }),
     confirmCreate: async (item) => {
       io.out(`The starter runs this command (it may use the network):\n${describeItem(item)}\n`);
-      return consentFor([item], parsed, io);
+      return consentFor([item], io, answers);
     },
     confirm: async (plan) => {
       io.out(await formatPlan(plan, parsed.diff));
-      return confirmPlan(plan, parsed, io);
+      return confirmPlan(plan, parsed, io, answers);
     },
   });
-  if (!result.created) return 1;
+  if (!result.created) {
+    if (answers.declined.has(result.item.id)) {
+      io.err('Nothing was created: the create command was declined, and a starter needs it.\n');
+    }
+    return 1;
+  }
   if (
     result.apply !== undefined &&
     !result.apply.written &&
