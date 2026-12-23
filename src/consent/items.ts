@@ -656,20 +656,24 @@ function settingsRoot(path: string): string {
 }
 
 /**
- * Links each tool hook to the scripts its command names, by their path from the settings' root
- * or from the repository's (a package hook lifted to the root names the package's script).
+ * Whether a value of a tool settings file (a hook's command, an allow rule) names a file, by its
+ * path from the settings' root or from the repository's (a package hook lifted to the root names
+ * the package's script).
  */
+export function settingsValueNames(settingsPath: string, value: unknown, path: string): boolean {
+  const text = canonicalJson(value);
+  const root = settingsRoot(settingsPath);
+  const relative = root === '.' ? path : posix.relative(root, path);
+  return text.includes(path) || (!relative.startsWith('../') && text.includes(relative));
+}
+
+/** Links each tool hook to the scripts its command names. */
 function linkHooks(items: ExecItem[]): void {
   const files = items.filter((item): item is FileItem => item.source.type === 'file');
   for (const hook of items) {
     if (hook.kind !== 'settings-hook' || hook.source.type !== 'value') continue;
-    const text = canonicalJson(hook.source.value);
-    const root = settingsRoot(hook.source.path);
     for (const file of files) {
-      const path = file.source.path;
-      const relative = root === '.' ? path : posix.relative(root, path);
-      const named = text.includes(path) || (!relative.startsWith('../') && text.includes(relative));
-      if (!named) continue;
+      if (!settingsValueNames(hook.source.path, hook.source.value, file.source.path)) continue;
       if (!hook.links.includes(file.id)) hook.links.push(file.id);
       if (!file.links.includes(hook.id)) file.links.push(hook.id);
     }

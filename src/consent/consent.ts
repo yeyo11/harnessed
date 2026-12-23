@@ -170,16 +170,41 @@ export function assertConsented(items: readonly ExecItem[], consents: Consents):
   );
 }
 
+/** Refuses a consent that both accepts and declines one item: which one was meant is unknown. */
+export function assertDistinct(consents: Consents, declined: Iterable<string>): void {
+  const both = [...new Set(declined)].filter((id) => consents.has(id)).sort();
+  if (both.length > 0) {
+    throw new ConsentError(
+      `${both.join(', ')} ${both.length === 1 ? 'is' : 'are'} both accepted and declined; give one answer per item.`,
+    );
+  }
+}
+
 /**
  * The gate an operation calls with exactly what it is about to write and run: refuses what the
- * engine never writes, then every item not accepted. Returns the items, for the lock's `exec`.
+ * engine never writes, then any declined item that is still there (whatever was accepted), then
+ * every item not accepted. Returns the items, for the lock's `exec`.
  */
-export function guardWrites(input: CollectInput, consents: Consents): ExecItem[] {
+export function guardWrites(
+  input: CollectInput,
+  consents: Consents,
+  declined: ReadonlySet<string> = new Set(),
+): ExecItem[] {
   const forbidden = forbiddenWrites(foldChanges(input.changes));
   if (forbidden.length > 0) {
     throw new ConsentError(['Nothing was written:', ...forbidden.map((f) => `  ${f}`)].join('\n'));
   }
   const items = collectItems(input);
+  const writtenAnyway = items.filter((item) => declined.has(item.id));
+  if (writtenAnyway.length > 0) {
+    throw new ConsentError(
+      [
+        'Nothing was written: the plan still holds items that were declined.',
+        ...writtenAnyway.map((item) => `  ${item.id}`),
+      ].join('\n'),
+      writtenAnyway,
+    );
+  }
   assertConsented(items, consents);
   return items;
 }

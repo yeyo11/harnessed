@@ -96,6 +96,22 @@ export interface LockApplication {
   seeds: LockSeedRecord[];
   exec: LockExecRecord[];
   dropped?: LockDroppedRecord[];
+  /**
+   * Executable items the person declined, with the hash of the content they declined: what they
+   * left out (and what only existed for it) is not written and not held, the base rendered again
+   * leaves it out the same way, and an update asks again only when its content changes.
+   */
+  declined?: LockDeclinedRecord[];
+}
+
+export interface LockDeclinedRecord {
+  id: string;
+  hash: Sha256;
+  /**
+   * The declined hook this item (its script) was left out with. It follows that hook: left out
+   * while the hook stays declined, asked again with it.
+   */
+  onlyFor?: string;
 }
 
 export interface LockRoot {

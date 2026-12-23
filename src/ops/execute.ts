@@ -6,7 +6,7 @@
  */
 
 import { join } from 'node:path';
-import { ConsentError as GateError, guardWrites } from '../consent/consent.js';
+import { assertDistinct, ConsentError as GateError, guardWrites } from '../consent/consent.js';
 import { collectItems, forbiddenWrites } from '../consent/items.js';
 import { checkCommand } from '../exec/exec.js';
 import { git } from '../git/git.js';
@@ -38,6 +38,11 @@ export interface Consent {
   planHash?: string;
   /** Accepted executable items: id to the sha256 that was shown. */
   accepted: ReadonlyMap<string, string>;
+  /**
+   * Declined executable items, by id: left out with what only exists for them, while the rest is
+   * written. An item neither accepted nor declined stops the operation: silence is not consent.
+   */
+  declined?: ReadonlySet<string>;
 }
 
 export interface RunOptions extends Omit<PlanOptions, 'dir'> {
@@ -48,7 +53,8 @@ export interface RunOptions extends Omit<PlanOptions, 'dir'> {
   dryRun?: boolean;
   /**
    * Called with the plan before anything is written; returns the consent, or `false` to stop.
-   * Without it, `consent` is used as it is.
+   * Without it, `consent` is used as it is. A consent that declines items the plan still holds
+   * makes the operation plan again without them and call `confirm` with the new plan.
    */
   confirm?: (plan: OperationPlan) => Promise<Consent | false>;
   consent?: Consent;
@@ -84,14 +90,17 @@ export interface OperationResult {
 export class ConsentError extends OperationError {
   constructor(readonly refused: readonly ExecutableItem[]) {
     super(
-      `These executable items were not accepted, so nothing was written:\n${refused
+      `These executable items were neither accepted nor declined, so nothing was written:\n${refused
         .map((item) => `  ${item.id} ${item.hash}`)
         .join('\n')}`,
     );
   }
 }
 
-/** The items whose exact hash the consent does not accept. */
+/**
+ * The items whose exact hash the consent does not accept. The plan holds no declined item (they
+ * were left out when it was made), so these are the items nobody answered for.
+ */
 export function refusedItems(plan: OperationPlan, consent: Consent): ExecutableItem[] {
   return plan.items.filter(
     (item) => item.needsConsent && consent.accepted.get(item.id) !== item.hash,
@@ -222,7 +231,8 @@ export async function runOperation(
     dir = worktree.dir;
   }
   try {
-    const plan = await planOperation(request, { ...options, dir });
+    let declined = new Set([...(options.declined ?? []), ...(options.consent?.declined ?? [])]);
+    let plan = await planOperation(request, { ...options, dir, declined });
     const notWritten = (reason: NotWritten): OperationResult => ({
       plan,
       written: false,
@@ -230,19 +240,38 @@ export async function runOperation(
       scripts: [],
     });
     if (options.dryRun === true) return notWritten('dry-run');
-    if (!plan.ok) return notWritten('not-ok');
-    if (plan.writes.length === 0 && plan.scripts.length === 0) return notWritten('nothing-to-do');
-    const consent = options.confirm === undefined ? options.consent : await options.confirm(plan);
-    if (consent === undefined || consent === false) return notWritten('declined');
+    let consent: Consent | false | undefined;
+    for (;;) {
+      if (!plan.ok) return notWritten('not-ok');
+      if (plan.writes.length === 0 && plan.scripts.length === 0) return notWritten('nothing-to-do');
+      consent = options.confirm === undefined ? options.consent : await options.confirm(plan);
+      if (consent === undefined || consent === false) return notWritten('declined');
+      const more = [...(consent.declined ?? [])].filter((id) => !declined.has(id));
+      if (more.length === 0) break;
+      // The person declined items of this plan: plan again without them and show that plan.
+      declined = new Set([...declined, ...more]);
+      plan = await planOperation(request, { ...options, dir, declined });
+    }
+    try {
+      assertDistinct(consent.accepted, declined);
+    } catch (error) {
+      if (error instanceof GateError) throw new OperationError(error.message);
+      throw error;
+    }
     if (consent.planHash !== undefined && consent.planHash !== plan.planHash) {
       throw new OperationError('The plan changed since it was shown; review it again.');
     }
     const refused = refusedItems(plan, consent);
     if (refused.length > 0) throw new ConsentError(refused);
     // The last check, on exactly what is about to be written and run: the items are computed
-    // again from the writes and the argvs, never taken from `plan.items`.
+    // again from the writes and the argvs, never taken from `plan.items`, and nothing declined
+    // may be among them.
     try {
-      guardWrites({ ...plan.consentInput, changes: plan.writes }, consent.accepted);
+      guardWrites(
+        { ...plan.consentInput, changes: plan.writes },
+        consent.accepted,
+        new Set([...declined, ...plan.declined.map((item) => item.id)]),
+      );
     } catch (error) {
       if (!(error instanceof GateError)) throw error;
       const ids = new Set(error.items.map((item) => item.id));

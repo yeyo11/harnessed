@@ -77,6 +77,7 @@ export {
   compareVersions,
   compositionOrder,
   createProject,
+  type DeclinedItem,
   type Exec,
   type ExecRequest,
   type ExecResult,

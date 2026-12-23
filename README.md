@@ -81,6 +81,7 @@ harnessed library index [dir]                     Write index.json for a library
 | `--param <name=value>` | An answer to a harness parameter |
 | `--dry-run`, `--diff` | Show the plan, or the full diff, and stop |
 | `--accept <id=sha256>` | Accept one executable item by its id and the hash shown |
+| `--decline <id>` | Leave one executable item out, with what only exists for it, and write the rest |
 | `--resolve <x=answer>` | Answer a conflict or a decision on a second run |
 | `--here` | Write into the working tree instead of a new branch |
 | `--fetch`, `--check` | `status`: look for newer versions; exit with 1 on drift of executable content or a revoked version (for CI) |
@@ -142,7 +143,14 @@ machine is the apply step, so it is built to be strict.
   entries, added or changed dependencies, and every `scripts` and `create` entry each get an id and a
   sha256 of their exact content. The engine refuses to write or run one whose hash you did not
   accept. In a terminal it shows each item and asks; without one it needs `--accept <id>=<sha256>`
-  per item. There is no "accept all" flag, and `--yes` never covers an executable item.
+  or `--decline <id>` per item. There is no "accept all" flag, and `--yes` never covers an
+  executable item: an item with no answer stops the operation, since silence is not consent.
+- **What you decline is left out, and the rest is written.** A declined item is not written or
+  run, nor is what only exists for it: a declined hook takes its script with it, and a declined
+  script takes the hook entry that runs it. The plan is made again without them, so the diff and
+  the plan's hash are what will be written. Declining `create` stops `new`. The lockfile remembers
+  each decline with the hash of what you declined: `status` does not report it as drift, and an
+  update asks again only when that content changes.
 - **`permissions.json` is enforced.** Validation computes what a harness really writes and fails if an
   executable item is not declared, or a workflow asks for more `permissions` than listed. Actions in
   workflows must be pinned by commit SHA. An update that adds or changes an entry needs consent again.

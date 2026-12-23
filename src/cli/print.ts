@@ -4,7 +4,7 @@
  */
 
 import { unifiedDiff } from '../git/tree.js';
-import type { OperationPlan, OperationResult } from '../ops/index.js';
+import type { DeclinedItem, OperationPlan, OperationResult } from '../ops/index.js';
 import type { ExecutableItem } from '../ops/items.js';
 import type { StatusReport } from '../ops/status.js';
 
@@ -21,6 +21,17 @@ export function describeItem(item: ExecutableItem): string {
   if (item.why !== undefined) lines.push(`    why: ${item.why}`);
   lines.push(indent(item.content));
   return lines.join('\n');
+}
+
+function declinedReason(item: DeclinedItem): string {
+  switch (item.reason) {
+    case 'declined':
+      return '(declined)';
+    case 'declined-earlier':
+      return '(declined earlier, unchanged since)';
+    case 'only-for':
+      return `(only runs for ${item.because ?? 'a declined item'})`;
+  }
 }
 
 const answerHint = (options: readonly unknown[]): string =>
@@ -78,6 +89,10 @@ export async function formatPlan(plan: OperationPlan, withDiff: boolean): Promis
   if (asked.length > 0) {
     out.push('', 'Executable items (each needs your consent):');
     for (const item of asked) out.push(describeItem(item));
+  }
+  if (plan.declined.length > 0) {
+    out.push('', 'Declined, so left out (not written, not run):');
+    for (const item of plan.declined) out.push(`  ${item.id}  ${declinedReason(item)}`);
   }
   if (plan.scripts.length > 0) {
     out.push('', 'Scripts run after the files are written:');

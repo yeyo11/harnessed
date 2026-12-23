@@ -1,6 +1,7 @@
 export {
   acceptFlag,
   assertConsented,
+  assertDistinct,
   ConsentError,
   type ConsentReview,
   type Consents,
@@ -15,7 +16,13 @@ export {
   reviewConsent,
   verifiedHash,
 } from './consent.js';
-export { type DropEffect, type DropResult, dropRefused } from './drop.js';
+export {
+  type DropEffect,
+  type DropResult,
+  type DropTarget,
+  dropRefused,
+  leaveOut,
+} from './drop.js';
 export {
   type CollectInput,
   type CommandInput,
@@ -34,6 +41,7 @@ export {
   hashSource,
   ItemsError,
   quoteArg,
+  settingsValueNames,
   showArgv,
   type ValueItem,
   type ValueSource,

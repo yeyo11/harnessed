@@ -1,6 +1,6 @@
 ---
 created_at: 2026-12-22T12:00:00Z
-updated_at: 2026-12-22T18:00:00Z
+updated_at: 2026-12-23T12:00:00Z
 tags:
     - plan
     - harnesses
@@ -227,7 +227,8 @@ and no people in it: who consented to what is Claudio's record (section 8.4), no
       "sections": [ { "file": "apps/web/AGENTS.md", "id": "public/react-vite#instructions", "base": "sha256:…" } ],
       "keys": [ { "file": "apps/web/package.json", "pointer": "/scripts/lint", "base": "sha256:…" } ],
       "seeds": [ { "path": "apps/web/src/App.test.tsx", "written": "sha256:…" } ],
-      "exec": [ { "id": "script:postapply-format", "hash": "sha256:…" } ]
+      "exec": [ { "id": "script:postapply-format", "hash": "sha256:…" } ],
+      "declined": [ { "id": "dependency:apps/web/package.json#/devDependencies/vitest", "hash": "sha256:…" } ]
     }
   ],
   "roots": [ { "harness": "public/react-vite", "for": ["apps/web", "apps/admin"] } ]
@@ -245,6 +246,9 @@ and no people in it: who consented to what is Claudio's record (section 8.4), no
   version, and the engine keeps the old versions able to re-render old bases.
 - `roots` counts which package applications share a root part, so the root part is removed with the
   last one.
+- `declined` lists the executable items the person declined (section 6.3), each with the hash of the
+  content declined; a script left out only because its hook was declined says so (`onlyFor`). The
+  re-rendered base leaves them out the same way, so its hashes still match what was written.
 - A lock with a higher `lockVersion` is refused, never rewritten.
 
 ## 3. Monorepo targeting
@@ -325,8 +329,10 @@ and `when: apply` scripts that were consented, in the worktree; commits; records
 `harnessed update [<harness>] [--to version]`: re-renders the base from the lock (checked by hash),
 renders the new version with the recorded answers (new parameters take their default or are asked),
 then per claim applies the mode's rule (section 1.2). Executable items whose hash changed, and new
-ones, need consent again; unchanged ones do not. Deleted claims (in the old version, not in the new)
-are removed by the `remove` rules. The lock entry is replaced only when the whole plan wrote.
+ones, need consent again; unchanged ones do not. An item declined earlier with the same content is
+left out again without asking; one whose content changed is asked again (section 6.3). Deleted
+claims (in the old version, not in the new) are removed by the `remove` rules. The lock entry is
+replaced only when the whole plan wrote.
 
 ### 4.4 `remove` and `status`
 
@@ -337,7 +343,8 @@ are removed by the `remove` rules. The lock entry is replaced only when the whol
   versions past the wait, section 6.5); drift per claim (edited, deleted, markers broken); revoked;
   **executable content changed since apply** (a hook script edited by hand is shown as a warning,
   because Claudio's consent covered the old content). `--check` exits non-zero on drift of executable
-  items or a revoked harness, for CI.
+  items or a revoked harness, for CI. What the person declined was never written, so it is not
+  drift.
 
 ### 4.5 `new` and `init`, from a starter
 
@@ -450,13 +457,19 @@ changed; a `scripts` or `create` entry. Everything else is text.
 - Every executable item has an id and a sha256 of its exact content (the file's bytes, the key's
   value, the argv). A plan has a hash over all of them.
 - **The engine refuses to write or run an executable item whose hash the caller did not accept.**
-  In a terminal, `harnessed` shows each item with its content and asks one by one. Non-interactive,
-  it needs `--accept <id>=<sha256>` per item (as `claude plugin install --accept-command <sha256>`
-  does); there is no "accept all" flag. Text-only items need only the plan confirmation.
+  In a terminal, `harnessed` shows each item with its content and asks one by one ("no" declines
+  it). Non-interactive, it needs `--accept <id>=<sha256>` or `--decline <id>` per item (as `claude
+  plugin install --accept-command <sha256>` does); there is no "accept all" flag, and an item
+  neither accepted nor declined stops the operation: silence is never consent. Text-only items need
+  only the plan confirmation.
 - **Claudio's apply screen is the consent point** (section 10.3): the person sees each item, its
-  content and its `why`, and accepts or refuses it on its own; Claudio passes exactly those hashes.
-  A refused item is not written (a refused hook leaves its script out too; a refused `create` stops
-  `new`).
+  content and its `why`, and accepts or declines it on its own; Claudio passes exactly those hashes
+  and the declined ids. A declined item is not written, and neither is what only exists for it (a
+  declined hook leaves its script out too, a declined script the hook entry that runs it); every
+  other item is kept, and the plan and its hash are made again over what will really be written. A
+  declined `create` stops `new`. The lock records each decline with the hash of the content
+  declined, so `status` does not call it drift and an update asks again only when it changes
+  (what DECLINE settled, section 15).
 - Scripts and `create` run in the temporary worktree, with argv (no shell), a timeout, output
   captured and shown, and an environment with no credentials: in Claudio through `childEnv`
   ([security-model.md](../security-model.md#what-a-child-process-inherits)), in the engine through
@@ -596,7 +609,7 @@ project's verification commands (the person confirms; never automatic); measurin
 in the new-project wizard.
 
 Claudio imports `@yeyo11/harnessed` as a library (no shell-out): `detect`, `plan`, `execute`,
-`status`, `libraries`. `execute(plan, { planHash, consents, resolutions, exec })` recomputes the plan,
+`status`, `libraries`. `execute(plan, { planHash, consents, declined, resolutions, exec })` recomputes the plan,
 refuses if its hash differs from the one the person saw, and uses Claudio's `exec` (with `childEnv`,
 process tracking and the time limits). A new core service `HarnessService` in
 `packages/core/src/harnesses/` wraps it.
@@ -955,7 +968,8 @@ command line.
   canonical JSON of the argv. The lock's `exec` records every item the application holds, so an
   update asks only for items whose hash changed and `status` knows what is executable. **The
   operation is refused whole** when any item lacks its accepted hash (fail closed); plan 6.3's
-  "a refused item is not written, the rest is" is left to E5.
+  "a refused item is not written, the rest is" is left to E5 (done by DECLINE: an item must be
+  accepted or declined, and a declined one is left out).
 - **`--resolve`** answers by claim id or by path (a path answers every claim in that file), with
   `@<file>` for merged content; an answer that matched nothing is a warning.
 - **Update** re-renders the base from the pin and verifies it (E3); a base that cannot be loaded or
@@ -1034,7 +1048,8 @@ commands.
   item in a file written whole or by section, leaves out every claim on that file; an item inside
   a `keys` value leaves out the claim, or trims only the member or array entry when the claim owns
   a parent; a claim emptied this way is left out. In an update (`base` given) what is left out
-  keeps its previous version instead of being removed. E4 plans again with the result.
+  keeps its previous version instead of being removed. E4 plans again with the result. (DECLINE
+  joins it through `leaveOut`, which drops the "previous version" rule: see what DECLINE settled.)
 - **Running.** `Exec` is `(command) => Promise<result>`, injectable; `checkCommand` runs before
   any `Exec`, injected or not: a non-empty argv of strings without NUL, never a shell as the
   program, an absolute directory, a timeout from 1 ms to an hour (default 10 minutes). The
@@ -1125,8 +1140,8 @@ No new dependency. What changes the design above:
   are the default of `PlanOptions.adapters` (the intent was silently dropped before); an adapter
   issue refuses the application. `forbiddenWriteIssues` runs over every claim of an application,
   `files/` included. `spawnExec` is E5's `nodeExec`; every script passes `checkCommand` first. Not
-  joined yet: E5's `dropRefused` (a refused item still stops the whole operation, E4's departure)
-  and the lockfile refresh after writing.
+  joined yet: E5's `dropRefused` (a refused item still stops the whole operation, E4's departure;
+  joined by DECLINE) and the lockfile refresh after writing.
 - **Section 6.2 grows.** Executable besides the plan's list: a file a hook, a settings helper, an
   allow rule or a skill's `allowed-tools` names (`sh scripts/check.sh`), each new `allowed-tools`
   entry of `.claude/{skills,commands,agents}` markdown (an `allow-rule`), and `tool-config` files
@@ -1300,6 +1315,51 @@ holds the bot, `action/` the GitHub Action and the workflow a harness installs, 
   protection (`docs/releasing.md`, step by step); confirming the checkout and setup-node SHAs
   (written without network); filling `RELEASE_COMMIT_SHA`/`RELEASE_VERSION` and pinning the GitLab
   image by digest, which need a published release.
+
+#### What DECLINE settled (2026-12-23)
+
+Claudio's integration found that any item without an accepted hash stopped the whole operation, so
+a person could not refuse one hook and keep the rest. No new dependency. Files: `src/consent/`
+(`leaveOut`, the gate), `src/ops/` (planning, execution, `new`, status), `src/lock/`, `src/cli/`.
+
+- **The caller passes accepted hashes and declined ids.** Library: `PlanOptions.declined` and
+  `Consent.declined` (sets of item ids); CLI: `--decline <id>`, repeatable, besides `--accept`. In a
+  terminal "no" to an item declines it. An item neither accepted nor declined stops the operation
+  as before (silence is never consent); one both accepted and declined is refused.
+- **Leaving out is done on claims, from ids alone** (`leaveOut(claims, ids)`), so the same ids give
+  the same claims whether rendered now or re-rendered from the pin as an update's base: a `file:`
+  id leaves out every claim on that file, a value id the `keys` claim that owns it (or only the
+  member or array entry, when the claim owns a parent: one dependency of a group, one allow rule),
+  and a declined file also takes out the hook entries and allow rules in tool settings that name
+  it (by the path from the settings' root or the repository's, as E5 links hooks). A hook claim
+  emptied that way is left out.
+- **Planning goes in rounds.** Each round plans with the declined ids left out and reads the items
+  from what it writes; a declined item still present is added and the plan made again (at most 8
+  rounds). A declined hook takes with it each linked script that no hook still written runs
+  (`only-for`). The last round holds no declined item, so its items, writes and `planHash` are
+  exactly what will be written. `OperationPlan.declined` lists what was left out and why
+  (`declined`, `declined-earlier`, `only-for`), and `declineRequest` the ids the caller asked for.
+  `runOperation` plans again when `confirm` returns a consent that declines more, and calls
+  `confirm` with the new plan; `guardWrites(input, consents, declined)` refuses any declined id
+  still among the writes, accepted or not.
+- **The lock** gains `declined: [{ id, hash, onlyFor? }]` per application: every declined item that
+  left something of its claims out, and its harness's declined scripts. The base of an update or a
+  remove, and the base `status` compares against, is re-rendered with those ids left out, so its
+  hashes match what was written and nothing declined is drift. On update an item recorded with the
+  same hash is left out again without asking (`declined-earlier`); a changed one is asked again. A
+  script recorded with `onlyFor` follows its hook: left out while the hook stays declined, asked
+  again with it.
+- **`new`:** a declined `create` returns `created: false, reason: 'declined'` before anything runs.
+- **Departure from E5's `dropRefused` in updates:** what is declined in an update is not kept "at
+  its previous version". A base re-rendered from the new pin could not reproduce the old content,
+  and the lock stores no content (D5); so the declined new version is left out and the old one
+  goes by the remove rules (deleted if the team did not edit it, kept and reported otherwise).
+- **Known limit:** declining a hook event in an update fails with a plain refusal when that
+  event's array also holds the team's or another harness's hooks: removing the old entry still
+  changes the array, so the item cannot leave the plan. The person accepts it instead.
+- **Not done here:** Claudio's screen and its `HarnessConsent` need the declined ids; the bot
+  (`update --pr`) treats an update whose only executable items were declined earlier as ready,
+  since nothing new needs consent.
 
 Order: E1 → (E2, E3) → (E4, E5, E6) → E7 → E8. After E5 and E6: a security review (opus, fresh
 context) of consent, execution, hidden text and the adapters' forbidden keys.
