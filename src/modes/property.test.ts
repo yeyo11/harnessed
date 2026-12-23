@@ -13,6 +13,12 @@ import { locate, markersFor } from './section.js';
 import { answers, key, owned, Repo, section } from './test-support/repo.js';
 
 const RUNS = 150;
+/**
+ * A fixed seed by default: the coverage check below needs each outcome several times, which a random
+ * seed sometimes misses (a run once produced "merged" only 5 times). Set HARNESSED_PROPERTY_SEED to
+ * explore other sequences; a failure prints its seed and path to replay it.
+ */
+const SEED = Number(process.env.HARNESSED_PROPERTY_SEED ?? 20261223);
 
 /** What the runs went through, so a property that never merges or conflicts fails loudly. */
 const seen = new Map<string, number>();
@@ -171,7 +177,7 @@ describe('property: no local line is lost without a reported conflict', () => {
             applied = latest;
           }
         }),
-        { numRuns: RUNS },
+        { numRuns: RUNS, seed: SEED },
       );
       expectExercised('updated', 'merged', 'conflict', 'resolved', 'kept');
     },
@@ -262,7 +268,7 @@ describe('property: no local line is lost without a reported conflict', () => {
             }
           },
         ),
-        { numRuns: RUNS },
+        { numRuns: RUNS, seed: SEED },
       );
       expectExercised('updated', 'merged', 'conflict', 'resolved');
     },
@@ -363,7 +369,7 @@ describe('property: no local line is lost without a reported conflict', () => {
             }
           },
         ),
-        { numRuns: RUNS },
+        { numRuns: RUNS, seed: SEED },
       );
       expectExercised('updated', 'unchanged', 'kept', 'conflict', 'resolved');
     },
